@@ -1,0 +1,60 @@
+diff --git a/core/connection.py b/core/connection.py
+index 3d9ef51..a91f181 100644
+--- a/core/connection.py
++++ b/core/connection.py
+@@ -1418,6 +1418,10 @@ class ConnectionHandler:
+         MAX_DEPTH = 5
+         final_answer_instruction = None
+         force_final_answer = False  # 标记是否强制最终回答
++        embedding_use_tools = bool(getattr(self, "ksz_embedding_use_tools", False))
++        if depth == 0:
++            self.ksz_embedding_use_tools = False
++        tool_call_mode = self.intent_type == "function_call" or embedding_use_tools
+ 
+         if depth >= MAX_DEPTH:
+             self.logger.bind(tag=TAG).debug(
+@@ -1435,7 +1439,7 @@ class ConnectionHandler:
+         functions = None
+         # 达到最大深度时，禁用工具调用，强制 LLM 直接回答
+         if (
+-                self.intent_type == "function_call"
++                tool_call_mode
+                 and hasattr(self, "func_handler")
+                 and not force_final_answer
+         ):
+@@ -1452,7 +1456,7 @@ class ConnectionHandler:
+             if guide and final_answer_instruction and guide.configured_context_turns(self):
+                 llm_dialogue.append({"role": "user", "content": final_answer_instruction})
+ 
+-            if self.intent_type == "function_call" and functions is not None:
++            if tool_call_mode and functions is not None:
+                 # 使用支持functions的streaming接口
+                 llm_responses = self.llm.response_with_functions(
+                     self.session_id,
+@@ -1489,7 +1493,7 @@ class ConnectionHandler:
+             for response in llm_responses:
+                 if self.client_abort or current_sentence_id != self.sentence_id:
+                     break
+-                if self.intent_type == "function_call" and functions is not None:
++                if tool_call_mode and functions is not None:
+                     content, tools_call = response
+                     if "content" in response:
+                         content = response["content"]
+diff --git a/core/handle/intentHandler.py b/core/handle/intentHandler.py
+index 3032c9b..2df0568 100644
+--- a/core/handle/intentHandler.py
++++ b/core/handle/intentHandler.py
+@@ -41,11 +41,13 @@ async def handle_user_intent(conn: "ConnectionHandler", text):
+         return True
+ 
+     if guide:
++        conn.ksz_embedding_use_tools = False
+         embedding_result = await guide.classify_embedding_intent(conn, text)
+         if embedding_result is not None:
+             conn.sentence_id = str(uuid.uuid4().hex)
+             return await process_intent_result(conn, embedding_result, text)
+         if conn.intent_type == "embedding":
++            conn.ksz_embedding_use_tools = True
+             return False
+ 
+     if conn.intent_type == "function_call":

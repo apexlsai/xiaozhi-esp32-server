@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from ksz_guide import integration
-from ksz_guide.intent_embedding import EmbeddingIntentClassifier, external_museum_query
+from ksz_guide.intent_embedding import EmbeddingIntentClassifier, external_museum_query, is_greeting
 from ksz_guide.search_parallel import attach_web_search
 from plugins_func.register import Action, ActionResponse
 from test_guide_announcement import conn as chat_conn, spoken, assistant_text
@@ -108,6 +108,40 @@ async def test_general_chat_embedding_returns_direct_route(monkeypatch):
     result = await classifier.classify("你好", {"web_search"})
     assert result["route"] == "direct_answer"
     assert "function_call" not in result
+
+
+@pytest.mark.asyncio
+async def test_greeting_skips_embedding_and_tools(monkeypatch):
+    classifier = AsyncMock()
+    classifier.configured = True
+    classifier.classify = AsyncMock(side_effect=AssertionError("greeting must not reach embedding"))
+    monkeypatch.setattr(integration, "_embedding_classifier", lambda conn: classifier)
+    monkeypatch.setattr(integration, "runtime_for", lambda conn: None)
+    conn = SimpleNamespace(device_id="device-a", logger=Mock(), func_handler=None)
+
+    result = json.loads(await integration.classify_embedding_intent(conn, "你好！"))
+
+    assert is_greeting("你好！")
+    assert is_greeting("你好，你好。")
+    assert result["route"] == "direct_answer"
+    assert result["function_call"]["name"] == "continue_chat"
+    classifier.classify.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_embedding_miss_enables_device_tool_chat(chat_conn, monkeypatch):
+    from core.handle import intentHandler
+
+    guide = SimpleNamespace(classify_embedding_intent=AsyncMock(return_value=None))
+    monkeypatch.setattr(intentHandler, "guide", guide)
+    chat_conn.intent_type = "embedding"
+    chat_conn.cmd_exit = []
+    chat_conn.config = {"enable_wakeup_words_response_cache": False, "wakeup_words": []}
+
+    handled = await intentHandler.handle_user_intent(chat_conn, "现在音量是多少？")
+
+    assert handled is False
+    assert chat_conn.ksz_embedding_use_tools is True
 
 
 def test_route_hint_is_consumed_once(monkeypatch):

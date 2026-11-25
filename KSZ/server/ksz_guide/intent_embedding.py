@@ -95,6 +95,29 @@ TOOL_NAMES = {
     "nearby_search": "yuanbao_search",
 }
 
+_GREETING_WORDS = frozenset({
+    "你好", "您好", "嗨", "哈喽", "嘿", "早上好", "早安", "午安", "下午好", "晚上好", "晚安",
+    "在吗", "在不在", "听得到吗", "听见我了吗", "你好吗", "hello", "hi", "hey",
+})
+_GREETING_PREFIXES = ("你好", "您好", "嗨", "哈喽", "嘿", "hello", "hi", "hey")
+_GREETING_ACTIONS = re.compile(
+    r"打开|关闭|开灯|关灯|设置|调高|调低|调到|控制|查询|搜索|天气|播放|亮度|音量|拍照|讲解|介绍|继续|暂停|"
+    r"turn\s*on|turn\s*off|set\s|search|weather|volume|brightness|photo|play",
+    re.IGNORECASE,
+)
+
+
+def is_greeting(text):
+    if not isinstance(text, str):
+        return False
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    normalized = re.sub(r"[\s，,。.!！？?~～]+", "", normalized)
+    return normalized in _GREETING_WORDS or (
+        len(normalized) <= 12
+        and any(normalized.startswith(prefix) for prefix in _GREETING_PREFIXES)
+        and not _GREETING_ACTIONS.search(normalized)
+    )
+
 
 def _number(value, default):
     try:

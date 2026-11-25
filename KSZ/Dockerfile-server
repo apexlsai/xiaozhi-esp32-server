@@ -66,6 +66,8 @@ RUN git apply --check /tmp/agent-context-turns-server.patch \
 
 COPY KSZ/patches/apexls-profile-server.patch /tmp/apexls-profile-server.patch
 RUN git apply --check /tmp/apexls-profile-server.patch && git apply /tmp/apexls-profile-server.patch
+COPY KSZ/patches/embedding-device-routing.patch /tmp/embedding-device-routing.patch
+RUN git apply --check /tmp/embedding-device-routing.patch && git apply /tmp/embedding-device-routing.patch
 
 FROM ghcr.io/xinnan-tech/xiaozhi-esp32-server:server-base
 

@@ -38,7 +38,7 @@ from .runtime import GuideRuntime
 from .search_followup import edition_search_intent
 from .settings import GuideSettings
 from .vision import vision_message, vision_read_timeout
-from .intent_embedding import EmbeddingIntentClassifier, explicit_tool_name, external_museum_query
+from .intent_embedding import EmbeddingIntentClassifier, explicit_tool_name, external_museum_query, is_greeting
 from .visual_context import (
     begin_visual_request, close_visual_context, finish_visual_request,
     ensure_visual_request, prepare_visual_request, visual_chat_context,
@@ -100,6 +100,17 @@ def _embedding_classifier(conn):
 
 
 async def classify_embedding_intent(conn, text):
+    if is_greeting(text):
+        conn.ksz_route = "direct_answer"
+        conn.ksz_route_version = 1
+        conn.ksz_route_confidence = 1.0
+        conn.ksz_route_margin = 1.0
+        return json.dumps({
+            "route": "direct_answer",
+            "confidence": 1.0,
+            "margin": 1.0,
+            "function_call": {"name": "continue_chat", "arguments": "{}"},
+        }, ensure_ascii=False)
     classifier = _embedding_classifier(conn)
     runtime = runtime_for(conn)
     venue = runtime.context(conn.device_id).get("venue_context") if runtime else None
