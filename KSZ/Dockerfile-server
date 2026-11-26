@@ -71,6 +71,9 @@ RUN git apply --check /tmp/embedding-device-routing.patch && git apply /tmp/embe
 
 FROM ghcr.io/xinnan-tech/xiaozhi-esp32-server:server-base
 
+COPY main/xiaozhi-server/requirements.txt .
+RUN python -m pip install --no-cache-dir "$(sed -n '/^mcp==/p' requirements.txt)"
+
 COPY --from=patched-source /src .
 COPY KSZ/server/ksz_guide ./ksz_guide
 COPY KSZ/shared/ksz_prompt.py ./ksz_prompt.py

@@ -6,6 +6,15 @@ import unicodedata
 
 import httpx
 
+from .device_volume import infer_volume_command
+
+
+def normalize_intent_text(text):
+    if not isinstance(text, str):
+        return ""
+    normalized = unicodedata.normalize("NFKC", text)
+    return re.sub(r"[\s，,。.!！？?；;：:、~～…]+", "", normalized)
+
 
 DEFAULT_EXAMPLES = {
     "weather": [
@@ -84,6 +93,27 @@ DEFAULT_EXAMPLES = {
         "附近有什么咖啡店",
     ],
 }
+
+DEVICE_VOLUME_EXAMPLES = (
+    "查询当前音量",
+    "现在的音量是多少",
+    "这个设备声音有多大",
+    "把音量调高一点",
+    "把声音调低一点",
+    "音量调到50%",
+    "音量调到最大",
+    "声音太小了",
+    "调到50%",
+    "调大音量",
+)
+
+DEVICE_OTHER_EXAMPLES = (
+    "调整屏幕亮度",
+    "现在屏幕亮度是多少",
+    "拍照看看眼前的东西",
+    "搜索音量调节教程",
+    "音量是什么意思",
+)
 
 TOOL_NAMES = {
     "weather": "get_weather",
@@ -262,9 +292,18 @@ class EmbeddingIntentClassifier:
             config.get("margin") or os.environ.get("KSZ_INTENT_EMBEDDING_MARGIN"),
             0.04,
         )
+        self.device_threshold = _number(
+            config.get("device_threshold") or os.environ.get("KSZ_INTENT_DEVICE_THRESHOLD"),
+            max(0.64, self.threshold - 0.08),
+        )
+        self.device_margin = _number(
+            config.get("device_margin") or os.environ.get("KSZ_INTENT_DEVICE_MARGIN"),
+            max(0.03, self.margin_threshold),
+        )
         self.timeout = _number(config.get("timeout"), 8.0)
         self.examples = self._load_examples(config.get("examples"))
         self._references = None
+        self._device_references = None
         self._lock = asyncio.Lock()
 
     @property
@@ -338,6 +377,37 @@ class EmbeddingIntentClassifier:
                 references[name] = _normalize(mean)
             self._references = references
             return references
+
+    async def _device_references_ready(self):
+        if self._device_references is not None:
+            return self._device_references
+        async with self._lock:
+            if self._device_references is not None:
+                return self._device_references
+            examples = {
+                "volume": DEVICE_VOLUME_EXAMPLES,
+                "other": DEVICE_OTHER_EXAMPLES,
+            }
+            texts = [text for values in examples.values() for text in values]
+            vectors = await self._embed(texts)
+            references = {}
+            offset = 0
+            for name, values in examples.items():
+                references[name] = vectors[offset:offset + len(values)]
+                offset += len(values)
+            self._device_references = references
+            return references
+
+    async def classify_device_volume(self, text):
+        if not self.configured or not isinstance(text, str) or not text.strip():
+            return None
+        references = await self._device_references_ready()
+        query = (await self._embed([text]))[0]
+        volume_score = max(_cosine(query, vector) for vector in references["volume"])
+        other_score = max(_cosine(query, vector) for vector in references["other"])
+        if volume_score < self.device_threshold or volume_score - other_score < self.device_margin:
+            return None
+        return infer_volume_command(text)
 
     async def match_topic(self, question, candidates):
         vector, *topics = await self._embed([question, *candidates])

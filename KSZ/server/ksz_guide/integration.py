@@ -24,6 +24,10 @@ from .feedback import (
     finish_camera_feedback,
 )
 from .models import GuideError, mac_address
+from .device_volume import (
+    DEVICE_RETRY_TOOL, DEVICE_VOLUME_TOOL, device_control_hint, device_retry_message,
+    device_volume_hint, execute_volume_command, infer_volume_command, volume_command,
+)
 from .idle_greeting import (
     cancel_idle_greeting, close_idle_greeting, greeting_session,
     handle_idle_greeting, interrupt_idle_greeting,
@@ -38,7 +42,10 @@ from .runtime import GuideRuntime
 from .search_followup import edition_search_intent
 from .settings import GuideSettings
 from .vision import vision_message, vision_read_timeout
-from .intent_embedding import EmbeddingIntentClassifier, explicit_tool_name, external_museum_query, is_greeting
+from .intent_embedding import (
+    EmbeddingIntentClassifier, explicit_tool_name, external_museum_query, is_greeting,
+    normalize_intent_text,
+)
 from .visual_context import (
     begin_visual_request, close_visual_context, finish_visual_request,
     ensure_visual_request, prepare_visual_request, visual_chat_context,
@@ -100,7 +107,12 @@ def _embedding_classifier(conn):
 
 
 async def classify_embedding_intent(conn, text):
-    if is_greeting(text):
+    intent_text = normalize_intent_text(text)
+    if not intent_text:
+        return None
+    if (volume := volume_command(intent_text)) is not None:
+        return json.dumps({"function_call": {"name": DEVICE_VOLUME_TOOL, "arguments": volume}})
+    if is_greeting(intent_text):
         conn.ksz_route = "direct_answer"
         conn.ksz_route_version = 1
         conn.ksz_route_confidence = 1.0
@@ -112,9 +124,34 @@ async def classify_embedding_intent(conn, text):
             "function_call": {"name": "continue_chat", "arguments": "{}"},
         }, ensure_ascii=False)
     classifier = _embedding_classifier(conn)
+    if device_volume_hint(intent_text):
+        try:
+            volume = (
+                await classifier.classify_device_volume(intent_text)
+                if classifier is not None and classifier.configured else None
+            )
+        except Exception as error:
+            conn.logger.bind(tag=__name__).warning(
+                f"设备意图 Embedding 失败，回退设备工具: {type(error).__name__}"
+            )
+            volume = None
+        volume = volume if volume is not None else infer_volume_command(intent_text)
+        if volume is not None:
+            return json.dumps({
+                "function_call": {"name": DEVICE_VOLUME_TOOL, "arguments": volume},
+            }, ensure_ascii=False)
+        conn.logger.bind(tag=__name__).info("设备音量意图无法解析，提示用户重试")
+        return json.dumps({
+            "function_call": {"name": DEVICE_RETRY_TOOL, "arguments": {}},
+        }, ensure_ascii=False)
+    if device_control_hint(intent_text):
+        conn.logger.bind(tag=__name__).info("设备控制意图未确认，提示用户重试")
+        return json.dumps({
+            "function_call": {"name": DEVICE_RETRY_TOOL, "arguments": {}},
+        }, ensure_ascii=False)
     runtime = runtime_for(conn)
     venue = runtime.context(conn.device_id).get("venue_context") if runtime else None
-    external = runtime and external_museum_query(text, venue)
+    external = runtime and external_museum_query(intent_text, venue)
     if not external and (classifier is None or not classifier.configured):
         return None
     handler = getattr(conn, "func_handler", None)
@@ -141,21 +178,21 @@ async def classify_embedding_intent(conn, text):
             r"(?:刚才|之前|上一轮).{0,12}(?:聊了什么|聊过什么|说了什么|问了什么|问过什么|谈了什么)"
             r"|what (?:did (?:we|i)|were we) (?:talk(?:ing)? about|discuss(?:ing)?|ask)"
             r"|さっき何を話|아까 무슨 얘기",
-            text, re.IGNORECASE,
-        ) and explicit_tool_name(text) is None:
+            intent_text, re.IGNORECASE,
+        ) and explicit_tool_name(intent_text) is None:
             conn.ksz_edition_clarification = None
             result = {"route": "direct_answer", "confidence": 1.0, "margin": 1.0}
         elif "yuanbao_search" in available and (
-            edition_result := await edition_search_intent(conn, classifier, text, reply_language)
+            edition_result := await edition_search_intent(conn, classifier, intent_text, reply_language)
         ) is not None:
             route = "yuanbao_search" if "function_call" in edition_result else "search_clarification"
             conn.logger.bind(tag=__name__).info(f"活动届次追问路由: {route}")
             return json.dumps(edition_result, ensure_ascii=False)
-        elif external and not explicit_tool_name(text):
+        elif external and not explicit_tool_name(intent_text):
             search_tool = "yuanbao_search" if "yuanbao_search" in available else None
             result = {"function_call": {"name": search_tool, "arguments": {"query": text}}} if search_tool else None
         elif classifier is not None:
-            result = await classifier.classify(text, available, language)
+            result = await classifier.classify(intent_text, available, language)
         else:
             result = None
         if result and result.get("route") == "direct_answer":
@@ -170,7 +207,7 @@ async def classify_embedding_intent(conn, text):
         if result and result.pop("nearby", False):
             _, city = location_context(conn)
             if city:
-                result["function_call"]["arguments"]["query"] = f"{city} {text}"
+                result["function_call"]["arguments"]["query"] = f"{city} {intent_text}"
             else:
                 result["function_call"]["arguments"]["query"] = ""
     except Exception as error:
