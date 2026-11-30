@@ -420,7 +420,7 @@ class EmbeddingIntentClassifier:
             return best_name
         return None
 
-    async def classify(self, text, available_tools, language="zh_CN"):
+    async def classify(self, text, available_tools, language="zh_CN", search_tool=None):
         if not self.configured or not isinstance(text, str) or not text.strip():
             return None
         explicit_name = explicit_tool_name(text)
@@ -439,11 +439,9 @@ class EmbeddingIntentClassifier:
             second_score = ranked[1][1] if len(ranked) > 1 else -1
             margin = score - second_score
             if score < self.threshold or margin < self.margin_threshold:
-                name = "yuanbao_search"
+                name = search_tool or "yuanbao_search"
                 score = max(score, 0.60)
                 margin = max(margin, self.margin_threshold)
-            if name == "web_search":
-                name = "yuanbao_search"
 
         if name == "general_chat":
             return {
@@ -454,7 +452,9 @@ class EmbeddingIntentClassifier:
         tool_name = TOOL_NAMES.get(name)
         if not tool_name:
             return None
-        if tool_name == "web_search":
+        if name in {"yuanbao_search", "web_search", "movie_search", "nearby_search"} and search_tool:
+            tool_name = search_tool
+        elif tool_name == "web_search":
             tool_name = "yuanbao_search"
         if tool_name not in available_tools:
             return None

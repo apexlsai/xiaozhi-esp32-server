@@ -106,6 +106,14 @@ def _embedding_classifier(conn):
     return current
 
 
+def _search_tool(available):
+    if "yuanbao_search" in available:
+        return "yuanbao_search"
+    if "web_search" in available:
+        return "web_search"
+    return None
+
+
 async def classify_embedding_intent(conn, text):
     intent_text = normalize_intent_text(text)
     if not intent_text:
@@ -166,9 +174,14 @@ async def classify_embedding_intent(conn, text):
                 for item in handler.get_functions()
                 if isinstance(item, dict)
             )
-            available.discard("web_search")
         except Exception:
             pass
+    search_tool = _search_tool(available)
+    if search_tool:
+        available = {
+            name for name in available
+            if name not in {"yuanbao_search", "web_search"} or name == search_tool
+        }
     try:
         reply_language = response_language(conn)
         language = {
@@ -182,17 +195,18 @@ async def classify_embedding_intent(conn, text):
         ) and explicit_tool_name(intent_text) is None:
             conn.ksz_edition_clarification = None
             result = {"route": "direct_answer", "confidence": 1.0, "margin": 1.0}
-        elif "yuanbao_search" in available and (
-            edition_result := await edition_search_intent(conn, classifier, intent_text, reply_language)
+        elif search_tool and (
+            edition_result := await edition_search_intent(
+                conn, classifier, intent_text, reply_language, search_tool,
+            )
         ) is not None:
-            route = "yuanbao_search" if "function_call" in edition_result else "search_clarification"
+            route = search_tool if "function_call" in edition_result else "search_clarification"
             conn.logger.bind(tag=__name__).info(f"活动届次追问路由: {route}")
             return json.dumps(edition_result, ensure_ascii=False)
         elif external and not explicit_tool_name(intent_text):
-            search_tool = "yuanbao_search" if "yuanbao_search" in available else None
             result = {"function_call": {"name": search_tool, "arguments": {"query": text}}} if search_tool else None
         elif classifier is not None:
-            result = await classifier.classify(intent_text, available, language)
+            result = await classifier.classify(intent_text, available, language, search_tool)
         else:
             result = None
         if result and result.get("route") == "direct_answer":
@@ -224,11 +238,14 @@ async def classify_embedding_intent(conn, text):
 
 async def execute_embedding_tool(conn, call):
     handler = conn.func_handler
-    if call["name"] != "yuanbao_search":
+    if call["name"] not in {"yuanbao_search", "web_search"}:
         return await handler.handle_llm_function_call(conn, call)
-    if not handler.has_tool("yuanbao_search"):
-        return ActionResponse(Action.ERROR, response="元宝搜索工具未配置")
-    if not json.loads(call["arguments"]).get("query"):
+    if not handler.has_tool(call["name"]):
+        return ActionResponse(Action.ERROR, response="联网搜索工具未配置")
+    arguments = call.get("arguments", {})
+    if isinstance(arguments, str):
+        arguments = json.loads(arguments) if arguments else {}
+    if not isinstance(arguments, dict) or not arguments.get("query"):
         return ActionResponse(Action.RESPONSE, response="您想搜索什么？")
     return await handler.handle_llm_function_call(conn, call)
 

@@ -51,6 +51,14 @@ def test_explicit_topic_and_unrelated_question_preserve_normal_routing():
     assert asyncio.run(edition_search_intent(conn, None, "给下一届学生写一句祝福", "zh-CN")) is None
 
 
+def test_edition_search_uses_selected_web_search_tool():
+    conn = connection()
+    result = asyncio.run(edition_search_intent(
+        conn, None, "下一届世界杯在哪里？", "zh-CN", "web_search",
+    ))
+    assert result["function_call"]["name"] == "web_search"
+
+
 def test_recent_topic_can_come_from_the_saved_tool_query():
     conn = connection("今年 APEC 在哪里举办？", "下一届在哪里举办？")
     conn.dialogue.put(Message(role="assistant", tool_calls=[{

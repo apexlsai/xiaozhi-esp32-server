@@ -70,6 +70,19 @@ async def test_explicit_search_for_a_museum_stays_an_online_query(monkeypatch):
     }
 
 
+@pytest.mark.asyncio
+async def test_explicit_search_uses_selected_web_search_tool():
+    classifier = EmbeddingIntentClassifier({"base_url": "https://embedding.test"})
+
+    result = await classifier.classify(
+        "搜索一下这个博物馆的最新消息", {"web_search"}, search_tool="web_search",
+    )
+
+    assert result["function_call"] == {
+        "name": "web_search", "arguments": {"query": "这个博物馆的最新消息"},
+    }
+
+
 @pytest.mark.parametrize(("question", "external"), [
     ("深圳博物馆里面有什么重要产品？", True),
     ("帮我查一下萍乡博物馆有哪些藏品", False),
@@ -188,6 +201,22 @@ async def test_embedding_tool_does_not_call_web_search(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_embedding_tool_can_execute_selected_web_search(monkeypatch):
+    handler = SimpleNamespace(
+        has_tool=lambda name: name == "web_search",
+        handle_llm_function_call=AsyncMock(return_value=ActionResponse(Action.REQLLM, result="网页结果")),
+    )
+    conn = SimpleNamespace(func_handler=handler)
+
+    result = await integration.execute_embedding_tool(conn, {
+        "name": "web_search", "arguments": {"query": "测试"},
+    })
+
+    assert result.result == "网页结果"
+    assert handler.handle_llm_function_call.call_args.args[1]["name"] == "web_search"
+
+
+@pytest.mark.asyncio
 async def test_embedding_filters_web_search_from_available_tools(monkeypatch):
     classifier = AsyncMock()
     classifier.configured = True
@@ -206,6 +235,27 @@ async def test_embedding_filters_web_search_from_available_tools(monkeypatch):
     )
     await integration.classify_embedding_intent(conn, "查一下最新消息")
     assert classifier.classify.call_args.args[1] == {"yuanbao_search"}
+
+
+@pytest.mark.asyncio
+async def test_embedding_keeps_web_search_when_agent_only_enables_web_search(monkeypatch):
+    classifier = AsyncMock()
+    classifier.configured = True
+    classifier.classify = AsyncMock(return_value=None)
+    monkeypatch.setattr(integration, "_embedding_classifier", lambda conn: classifier)
+    monkeypatch.setattr(integration, "runtime_for", lambda conn: None)
+    conn = SimpleNamespace(
+        device_id="device-a", logger=Mock(),
+        func_handler=SimpleNamespace(
+            finish_init=True,
+            get_functions=lambda: [{"function": {"name": "web_search"}}],
+        ),
+    )
+
+    await integration.classify_embedding_intent(conn, "查一下最新消息")
+
+    assert classifier.classify.call_args.args[1] == {"web_search"}
+    assert classifier.classify.call_args.args[3] == "web_search"
 
 
 @pytest.mark.asyncio

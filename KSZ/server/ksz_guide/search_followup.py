@@ -55,7 +55,7 @@ def _event_names(text):
     return list(names.values())
 
 
-def _recent_events(conn, previous_turns):
+def _recent_events(conn, previous_turns, search_tool="yuanbao_search"):
     dialogue = getattr(conn, "dialogue", None)
     if previous_turns < 1 or dialogue is None:
         return []
@@ -72,7 +72,7 @@ def _recent_events(conn, previous_turns):
             if not isinstance(call, dict):
                 continue
             function = call.get("function") or {}
-            if function.get("name") != "yuanbao_search":
+            if function.get("name") != search_tool:
                 continue
             args = function.get("arguments", {})
             try:
@@ -90,16 +90,16 @@ def _recent_events(conn, previous_turns):
     return list(names.values())
 
 
-def _search_intent(query):
-    return {"function_call": {"name": "yuanbao_search", "arguments": {"query": query}}}
+def _search_intent(query, search_tool="yuanbao_search"):
+    return {"function_call": {"name": search_tool, "arguments": {"query": query}}}
 
 
-async def edition_search_intent(conn, classifier, text, language):
+async def edition_search_intent(conn, classifier, text, language, search_tool="yuanbao_search"):
     pending = getattr(conn, "ksz_edition_clarification", None)
     if pending:
         conn.ksz_edition_clarification = None
     explicit = explicit_tool_name(text)
-    if explicit not in (None, "yuanbao_search"):
+    if explicit not in (None, "yuanbao_search", "web_search"):
         return None
 
     query = extract_search_query(text)
@@ -114,18 +114,18 @@ async def edition_search_intent(conn, classifier, text, language):
             choice = re.sub(r"^(?:我说的是|我指的是|是)\s*", "", unicodedata.normalize("NFKC", query)).casefold()
             named_choice = next((name for name in candidates if name.casefold() == choice), None)
             if named_choice or (not candidates and choice in {name.casefold() for name in _event_names(query)}):
-                return _search_intent(f"{named_choice or query} {previous_question}")
+                return _search_intent(f"{named_choice or query} {previous_question}", search_tool)
 
     if edition is None:
         return None
     if explicit is None and query[edition.end():].strip(" 呢吗はの는은요") and not _QUESTION_WORD.search(query):
         return None
     if _event_names(query):
-        return _search_intent(query)
+        return _search_intent(query, search_tool)
 
-    candidates = _recent_events(conn, limit - 1)
+    candidates = _recent_events(conn, limit - 1, search_tool)
     if len(candidates) == 1:
-        return _search_intent(f"{candidates[0]} {query}")
+        return _search_intent(f"{candidates[0]} {query}", search_tool)
     if candidates and classifier is not None and classifier.configured:
         try:
             name = await asyncio.wait_for(classifier.match_topic(query, candidates), timeout=2)
@@ -133,7 +133,7 @@ async def edition_search_intent(conn, classifier, text, language):
             conn.logger.bind(tag=__name__).warning(f"活动话题排序失败: {type(error).__name__}")
         else:
             if name:
-                return _search_intent(f"{name} {query}")
+                return _search_intent(f"{name} {query}", search_tool)
 
     named, unnamed, separator = _CLARIFICATION.get(language, _CLARIFICATION["zh-CN"])
     conn.ksz_edition_clarification = (dialogue, query, candidates)
