@@ -62,15 +62,16 @@ diff --git a/main/manager-web/src/i18n/en.js b/main/manager-web/src/i18n/en.js
 index bf77c2d..f9ebcec 100644
 --- a/main/manager-web/src/i18n/en.js
 +++ b/main/manager-web/src/i18n/en.js
-@@ -247,6 +247,11 @@ export default {
+@@ -247,6 +247,12 @@ export default {
  
    // Role config page - context provider related
    'roleConfig.contextProvider': 'Context',
 +  'roleConfig.onlineSearchProvider': 'Online search',
 +  'roleConfig.onlineSearchProviderYuanbao': 'Yuanbao Search',
 +  'roleConfig.onlineSearchProviderWeb': 'web_search',
++  'roleConfig.onlineSearchProviderNone': 'None',
 +  'roleConfig.onlineSearchDisabled': 'Search disabled',
-+  'roleConfig.tooltip.onlineSearchProvider': 'Select the search tools for this agent. Clear all selections to disable online search.',
++  'roleConfig.tooltip.onlineSearchProvider': 'Select the search tools for this agent. Choose None to disable online search.',
    'roleConfig.contextProviderSuccess': 'Successfully added {count} sources.',
    'roleConfig.contextProviderDocLink': 'How to deploy context provider',
    'roleConfig.editContextProvider': 'Edit Source',
@@ -78,15 +79,16 @@ diff --git a/main/manager-web/src/i18n/zh_CN.js b/main/manager-web/src/i18n/zh_C
 index ed2db08..03a5f1e 100644
 --- a/main/manager-web/src/i18n/zh_CN.js
 +++ b/main/manager-web/src/i18n/zh_CN.js
-@@ -247,6 +247,11 @@ export default {
+@@ -247,6 +247,12 @@ export default {
  
    // 角色配置页面-上下文源相关
    'roleConfig.contextProvider': '上下文源',
 +  'roleConfig.onlineSearchProvider': '联网检索方式',
 +  'roleConfig.onlineSearchProviderYuanbao': '元宝搜索',
 +  'roleConfig.onlineSearchProviderWeb': 'web_search',
++  'roleConfig.onlineSearchProviderNone': '无',
 +  'roleConfig.onlineSearchDisabled': '未启用联网检索',
-+  'roleConfig.tooltip.onlineSearchProvider': '勾选该智能体可用的搜索工具，全部取消即可关闭联网检索',
++  'roleConfig.tooltip.onlineSearchProvider': '勾选该智能体可用的搜索工具，选择“无”即可关闭联网检索',
    'roleConfig.contextProviderSuccess': '已成功添加 {count} 个源。',
    'roleConfig.contextProviderDocLink': '如何部署上下文源',
    'roleConfig.editContextProvider': '编辑源',
@@ -94,7 +96,7 @@ diff --git a/main/manager-web/src/views/roleConfig.vue b/main/manager-web/src/vi
 index 2fb84ff..e101df8 100644
 --- a/main/manager-web/src/views/roleConfig.vue
 +++ b/main/manager-web/src/views/roleConfig.vue
-@@ -146,6 +146,28 @@
+@@ -146,6 +146,29 @@
                          </el-button>
                        </div>
                      </el-form-item>
@@ -113,6 +115,7 @@ index 2fb84ff..e101df8 100644
 +                          class="form-select"
 +                          @change="handleOnlineSearchProviderChange"
 +                        >
++                          <el-option value="none" :label="$t('roleConfig.onlineSearchProviderNone')" />
 +                          <el-option value="yuanbao_search" :label="$t('roleConfig.onlineSearchProviderYuanbao')"
 +                            :disabled="!canSelectSearchProvider('yuanbao_search')" />
 +                          <el-option value="web_search" :label="$t('roleConfig.onlineSearchProviderWeb')"
@@ -131,12 +134,13 @@ index 2fb84ff..e101df8 100644
        :agent-id="$route.query.agentId"
        @update-functions="handleUpdateFunctions"
        @dialog-closed="handleDialogClosed"
-@@ -648,6 +671,12 @@ export default {
+@@ -648,6 +671,13 @@ export default {
      };
    },
    computed: {
 +    onlineSearchProviders() {
-+      return [...new Set(this.currentFunctions.map(this.getFunctionProvider).filter(Boolean))];
++      const providers = [...new Set(this.currentFunctions.map(this.getFunctionProvider).filter(Boolean))];
++      return providers.length ? providers : ["none"];
 +    },
 +    managedSearchFunctionIds() {
 +      return this.allFunctions.filter(this.isSearchFunction).map(item => item.id);
@@ -144,7 +148,7 @@ index 2fb84ff..e101df8 100644
      configInteractionBlocked() {
        return this.agentReloading
          || this.voiceOptionsLoading
-@@ -971,6 +1000,50 @@ export default {
+@@ -971,6 +1000,57 @@ export default {
          });
        }
      },
@@ -173,7 +177,14 @@ index 2fb84ff..e101df8 100644
 +        || this.allFunctions.some(item => this.getFunctionProvider(item) === provider);
 +    },
 +    handleOnlineSearchProviderChange(providers) {
-+      const selected = new Set(providers);
++      const values = Array.isArray(providers) ? providers : [];
++      const selected = new Set(values);
++      if (selected.has("none")) {
++        selected.clear();
++        if (values[values.length - 1] !== "none") {
++          selected.add(values[values.length - 1]);
++        }
++      }
 +      const functions = this.currentFunctions.filter(item => {
 +        const provider = this.getFunctionProvider(item);
 +        return !provider || selected.has(provider);
