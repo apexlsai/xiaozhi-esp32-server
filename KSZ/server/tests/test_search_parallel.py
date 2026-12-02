@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from core.providers.tools.base import ToolDefinition, ToolType
+from core.providers.tools.unified_tool_manager import ToolManager
 from ksz_guide import integration
 from ksz_guide.intent_embedding import EmbeddingIntentClassifier, external_museum_query, is_greeting
 from ksz_guide.search_parallel import attach_web_search
@@ -81,6 +83,64 @@ async def test_explicit_search_uses_selected_web_search_tool():
     assert result["function_call"] == {
         "name": "web_search", "arguments": {"query": "这个博物馆的最新消息"},
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("intent_type", ["embedding", "function_call"])
+@pytest.mark.parametrize("question", ["用元宝搜索一下最新消息", "最近有什么娱乐新闻"])
+async def test_disabled_online_search_answers_without_tools(chat_conn, monkeypatch, intent_type, question):
+    from core.handle import intentHandler
+
+    classifier = EmbeddingIntentClassifier({"base_url": "https://embedding.test"})
+    monkeypatch.setattr(classifier, "_references_ready", AsyncMock(return_value={
+        "web_search": [1.0, 0.0], "general_chat": [0.0, 1.0],
+    }))
+    monkeypatch.setattr(classifier, "_embed", AsyncMock(return_value=[[1.0, 0.0]]))
+    monkeypatch.setattr(integration, "_embedding_classifier", lambda conn: classifier)
+    chat_conn.ksz_online_search_tools = frozenset()
+    chat_conn.intent_type = intent_type
+    chat_conn.cmd_exit = []
+    chat_conn.config = {"enable_wakeup_words_response_cache": False, "wakeup_words": []}
+    chat_conn.func_handler.get_functions.return_value = [{"function": {"name": "get_weather"}}]
+    chat_conn.llm.response.return_value = iter(["根据已有信息作答。"])
+
+    assert await intentHandler.handle_user_intent(chat_conn, question) is False
+    chat_conn.chat(question)
+
+    chat_conn.llm.response_with_functions.assert_not_called()
+    assert spoken(chat_conn) == "根据已有信息作答。"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", [None, "web_search", "yuanbao_search"])
+async def test_private_config_limits_online_search_tools(chat_conn, monkeypatch, provider):
+    chat_conn.read_config_from_api = True
+    chat_conn.config = chat_conn.common_config = {"selected_module": {}}
+    chat_conn.headers = {}
+    chat_conn.bind_completed_event = asyncio.Event()
+    chat_conn.loop = asyncio.get_running_loop()
+    private_config = {"prompt": "test"}
+    if provider:
+        private_config["plugins"] = {provider: {}}
+    monkeypatch.setattr("core.connection.get_private_config_from_api", AsyncMock(return_value=private_config))
+    monkeypatch.setattr("core.connection.initialize_modules", Mock(return_value={}))
+    await chat_conn._initialize_private_config_async()
+
+    tool_type = ToolType.SERVER_MCP
+    tools = {
+        name: ToolDefinition(name, {"function": {"name": name}}, tool_type)
+        for name in ("get_weather", "web_search", "yuanbao_search")
+    }
+    executor = SimpleNamespace(get_tools=lambda: tools, execute=AsyncMock())
+    manager = ToolManager(chat_conn)
+    manager.register_executor(tool_type, executor)
+
+    expected = {"get_weather", provider} if provider else {"get_weather"}
+    assert set(manager.get_supported_tool_names()) == expected
+    for name in tools.keys() - expected:
+        result = await manager.execute_tool(name, {"query": "测试"})
+        assert result.action == Action.NOTFOUND
+    executor.execute.assert_not_awaited()
 
 
 @pytest.mark.parametrize(("question", "external"), [

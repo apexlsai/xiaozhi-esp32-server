@@ -43,8 +43,8 @@ from .search_followup import edition_search_intent
 from .settings import GuideSettings
 from .vision import vision_message, vision_read_timeout
 from .intent_embedding import (
-    EmbeddingIntentClassifier, explicit_tool_name, external_museum_query, is_greeting,
-    normalize_intent_text,
+    ONLINE_SEARCH_INTENTS, ONLINE_SEARCH_TOOLS, EmbeddingIntentClassifier, explicit_tool_name,
+    external_museum_query, is_greeting, normalize_intent_text, select_search_tool,
 )
 from .visual_context import (
     begin_visual_request, close_visual_context, finish_visual_request,
@@ -106,12 +106,9 @@ def _embedding_classifier(conn):
     return current
 
 
-def _search_tool(available):
-    if "yuanbao_search" in available:
-        return "yuanbao_search"
-    if "web_search" in available:
-        return "web_search"
-    return None
+def search_tool_disabled(conn, name):
+    allowed = getattr(conn, "ksz_online_search_tools", None)
+    return name in ONLINE_SEARCH_TOOLS and allowed is not None and name not in allowed
 
 
 async def classify_embedding_intent(conn, text):
@@ -159,8 +156,10 @@ async def classify_embedding_intent(conn, text):
         }, ensure_ascii=False)
     runtime = runtime_for(conn)
     venue = runtime.context(conn.device_id).get("venue_context") if runtime else None
-    external = runtime and external_museum_query(intent_text, venue)
-    if not external and (classifier is None or not classifier.configured):
+    explicit = explicit_tool_name(intent_text)
+    external = runtime and explicit is None and external_museum_query(intent_text, venue)
+    explicit_search = explicit in ONLINE_SEARCH_INTENTS
+    if not (external or explicit_search or (classifier is not None and classifier.configured)):
         return None
     handler = getattr(conn, "func_handler", None)
     available = set()
@@ -176,11 +175,11 @@ async def classify_embedding_intent(conn, text):
             )
         except Exception:
             pass
-    search_tool = _search_tool(available)
+    search_tool = select_search_tool(available)
     if search_tool:
         available = {
             name for name in available
-            if name not in {"yuanbao_search", "web_search"} or name == search_tool
+            if name not in ONLINE_SEARCH_TOOLS or name == search_tool
         }
     try:
         reply_language = response_language(conn)
@@ -192,7 +191,7 @@ async def classify_embedding_intent(conn, text):
             r"|what (?:did (?:we|i)|were we) (?:talk(?:ing)? about|discuss(?:ing)?|ask)"
             r"|さっき何を話|아까 무슨 얘기",
             intent_text, re.IGNORECASE,
-        ) and explicit_tool_name(intent_text) is None:
+        ) and explicit is None:
             conn.ksz_edition_clarification = None
             result = {"route": "direct_answer", "confidence": 1.0, "margin": 1.0}
         elif search_tool and (
@@ -203,8 +202,10 @@ async def classify_embedding_intent(conn, text):
             route = search_tool if "function_call" in edition_result else "search_clarification"
             conn.logger.bind(tag=__name__).info(f"活动届次追问路由: {route}")
             return json.dumps(edition_result, ensure_ascii=False)
-        elif external and not explicit_tool_name(intent_text):
-            result = {"function_call": {"name": search_tool, "arguments": {"query": text}}} if search_tool else None
+        elif external and search_tool:
+            result = {"function_call": {"name": search_tool, "arguments": {"query": text}}}
+        elif search_tool is None and (external or explicit_search):
+            result = {"route": "direct_answer", "confidence": 1.0, "margin": 1.0}
         elif classifier is not None:
             result = await classifier.classify(intent_text, available, language, search_tool)
         else:
@@ -238,9 +239,9 @@ async def classify_embedding_intent(conn, text):
 
 async def execute_embedding_tool(conn, call):
     handler = conn.func_handler
-    if call["name"] not in {"yuanbao_search", "web_search"}:
+    if call["name"] not in ONLINE_SEARCH_TOOLS:
         return await handler.handle_llm_function_call(conn, call)
-    if not handler.has_tool(call["name"]):
+    if search_tool_disabled(conn, call["name"]) or not handler.has_tool(call["name"]):
         return ActionResponse(Action.ERROR, response="联网搜索工具未配置")
     arguments = call.get("arguments", {})
     if isinstance(arguments, str):

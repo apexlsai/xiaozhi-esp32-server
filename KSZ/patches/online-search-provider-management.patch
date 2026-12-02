@@ -1,5 +1,5 @@
 diff --git a/main/manager-web/src/components/FunctionDialog.vue b/main/manager-web/src/components/FunctionDialog.vue
-index 865c32f..a1a9724 100644
+index 865c32f..0831b88 100644
 --- a/main/manager-web/src/components/FunctionDialog.vue
 +++ b/main/manager-web/src/components/FunctionDialog.vue
 @@ -20,7 +20,8 @@
@@ -22,15 +22,16 @@ index 865c32f..a1a9724 100644
                  @click.native.stop></el-checkbox>
                <div class="func-tag" @click="handleFunctionClick(func)">
                  <div class="color-dot"></div>
-@@ -186,6 +188,7 @@ export default {
+@@ -186,6 +188,8 @@ export default {
        type: Array,
        default: () => []
      },
 +    managedFunctionIds: {type: Array, default: () => []},
++    initialFunctionId: String,
      agentId: {
        type: String,
        required: true
-@@ -224,7 +227,7 @@ export default {
+@@ -224,7 +228,7 @@ export default {
        return list;
      },
      unselected() {
@@ -39,7 +40,18 @@ index 865c32f..a1a9724 100644
        // 如果通讯录功能未启用，过滤掉设备呼叫设备插件
        if (!this.featureStatus.addressBook) {
          return list.filter(f => f.providerCode !== 'call_device');
-@@ -410,15 +413,15 @@ export default {
+@@ -278,8 +282,8 @@ export default {
+             };
+           }
+         });
+-        // 右侧默认指向第一个
+-        this.currentFunction = this.selectedList[0] || null;
++        const initialFunction = this.selectedList.find(func => func.id === this.initialFunctionId);
++        this.currentFunction = initialFunction || this.selectedList[0] || null;
+ 
+         // 加载MCP数据
+         this.loadMcpAddress();
+@@ -410,15 +414,15 @@ export default {
      },
  
      selectAll() {
@@ -59,7 +71,7 @@ index 865c32f..a1a9724 100644
  
      closeDialog() {
 diff --git a/main/manager-web/src/i18n/en.js b/main/manager-web/src/i18n/en.js
-index bf77c2d..f9ebcec 100644
+index bf77c2d..b6fd434 100644
 --- a/main/manager-web/src/i18n/en.js
 +++ b/main/manager-web/src/i18n/en.js
 @@ -247,6 +247,12 @@ export default {
@@ -69,14 +81,14 @@ index bf77c2d..f9ebcec 100644
 +  'roleConfig.onlineSearchProvider': 'Online search',
 +  'roleConfig.onlineSearchProviderYuanbao': 'Yuanbao Search',
 +  'roleConfig.onlineSearchProviderWeb': 'web_search',
-+  'roleConfig.onlineSearchProviderNone': 'None',
++  'roleConfig.onlineSearchProviderNone': 'No web search',
 +  'roleConfig.onlineSearchDisabled': 'Search disabled',
-+  'roleConfig.tooltip.onlineSearchProvider': 'Select the search tools for this agent. Choose None to disable online search.',
++  'roleConfig.tooltip.onlineSearchProvider': 'Choose No web search to answer without using online search tools.',
    'roleConfig.contextProviderSuccess': 'Successfully added {count} sources.',
    'roleConfig.contextProviderDocLink': 'How to deploy context provider',
    'roleConfig.editContextProvider': 'Edit Source',
 diff --git a/main/manager-web/src/i18n/zh_CN.js b/main/manager-web/src/i18n/zh_CN.js
-index ed2db08..03a5f1e 100644
+index ed2db08..fb4bf4a 100644
 --- a/main/manager-web/src/i18n/zh_CN.js
 +++ b/main/manager-web/src/i18n/zh_CN.js
 @@ -247,6 +247,12 @@ export default {
@@ -86,17 +98,17 @@ index ed2db08..03a5f1e 100644
 +  'roleConfig.onlineSearchProvider': '联网检索方式',
 +  'roleConfig.onlineSearchProviderYuanbao': '元宝搜索',
 +  'roleConfig.onlineSearchProviderWeb': 'web_search',
-+  'roleConfig.onlineSearchProviderNone': '无',
++  'roleConfig.onlineSearchProviderNone': '不联网',
 +  'roleConfig.onlineSearchDisabled': '未启用联网检索',
-+  'roleConfig.tooltip.onlineSearchProvider': '勾选该智能体可用的搜索工具，选择“无”即可关闭联网检索',
++  'roleConfig.tooltip.onlineSearchProvider': '选择“不联网”后，命中联网检索意图时直接回答',
    'roleConfig.contextProviderSuccess': '已成功添加 {count} 个源。',
    'roleConfig.contextProviderDocLink': '如何部署上下文源',
    'roleConfig.editContextProvider': '编辑源',
 diff --git a/main/manager-web/src/views/roleConfig.vue b/main/manager-web/src/views/roleConfig.vue
-index 2fb84ff..e101df8 100644
+index 2fb84ff..6d04615 100644
 --- a/main/manager-web/src/views/roleConfig.vue
 +++ b/main/manager-web/src/views/roleConfig.vue
-@@ -146,6 +146,29 @@
+@@ -146,6 +146,37 @@
                          </el-button>
                        </div>
                      </el-form-item>
@@ -121,20 +133,46 @@ index 2fb84ff..e101df8 100644
 +                          <el-option value="web_search" :label="$t('roleConfig.onlineSearchProviderWeb')"
 +                            :disabled="!canSelectSearchProvider('web_search')" />
 +                        </el-select>
++                        <el-button
++                          class="edit-function-btn"
++                          size="small"
++                          :disabled="!onlineSearchFunctionId || !agentFunctionsLoaded"
++                          @click="openFunctionDialog(onlineSearchFunctionId)"
++                        >
++                          {{ $t('functionDialog.paramConfig') }}
++                        </el-button>
 +                      </div>
 +                    </el-form-item>
                      <el-form-item>
                        <template #label>
                          <el-tooltip :content="$t('roleConfig.tooltip.roleIntroduction')" placement="top" effect="light" popper-class="custom-tooltip">
-@@ -504,6 +526,7 @@
+@@ -356,7 +387,7 @@
+                             </el-tooltip>
+                             <el-button
+                               class="edit-function-btn"
+-                              @click="openFunctionDialog"
++                              @click="openFunctionDialog()"
+                               :class="{ 'active-btn': showFunctionDialog }"
+                             >
+                               {{ $t("roleConfig.editFunctions") }}
+@@ -504,6 +535,8 @@
        v-model="showFunctionDialog"
        :functions="currentFunctions"
        :all-functions="allFunctions"
 +      :managed-function-ids="managedSearchFunctionIds"
++      :initial-function-id="initialFunctionId"
        :agent-id="$route.query.agentId"
        @update-functions="handleUpdateFunctions"
        @dialog-closed="handleDialogClosed"
-@@ -648,6 +671,13 @@ export default {
+@@ -607,6 +640,7 @@ export default {
+       voiceOptions: [],
+       voiceDetails: {}, // 保存完整的音色信息
+       showFunctionDialog: false,
++      initialFunctionId: "",
+       currentVersionNo: null,
+       currentFunctions: [],
+       currentContextProviders: [],
+@@ -648,6 +682,16 @@ export default {
      };
    },
    computed: {
@@ -142,13 +180,16 @@ index 2fb84ff..e101df8 100644
 +      const providers = [...new Set(this.currentFunctions.map(this.getFunctionProvider).filter(Boolean))];
 +      return providers.length ? providers : ["none"];
 +    },
++    onlineSearchFunctionId() {
++      return this.currentFunctions.find(this.isSearchFunction)?.id || "";
++    },
 +    managedSearchFunctionIds() {
 +      return this.allFunctions.filter(this.isSearchFunction).map(item => item.id);
 +    },
      configInteractionBlocked() {
        return this.agentReloading
          || this.voiceOptionsLoading
-@@ -971,6 +1000,57 @@ export default {
+@@ -971,6 +1015,57 @@ export default {
          });
        }
      },
@@ -206,7 +247,7 @@ index 2fb84ff..e101df8 100644
      buildCurrentFunctions(savedMappings) {
        if (!Array.isArray(savedMappings)) {
          throw new TypeError("Invalid agent function mappings");
-@@ -983,6 +1056,7 @@ export default {
+@@ -983,6 +1078,7 @@ export default {
          return {
            id: pluginId,
            name: meta?.name || mapping.name || pluginId,
@@ -214,7 +255,38 @@ index 2fb84ff..e101df8 100644
            params: this.normalizeFunctionParams(mapping.paramInfo ?? mapping.params, meta?.params || {}),
            fieldsMeta: meta?.fieldsMeta || []
          };
-@@ -1557,7 +1631,10 @@ export default {
+@@ -1515,21 +1611,20 @@ export default {
+ 
+       return this.pluginMetadataLoading;
+     },
+-    openFunctionDialog() {
++    async openFunctionDialog(functionId = "") {
+       if (this.agentReloading || !this.agentFunctionsLoaded) {
+         return;
+       }
+-      if (this.pluginMetadataReady) {
+-        this.enrichCurrentFunctionsWithMetadata();
+-        this.showFunctionDialog = true;
++      const configFetchSeq = this.agentConfigFetchSeq;
++      if (!this.pluginMetadataReady && !(await this.fetchAllFunctions())) {
+         return;
+       }
+-      this.fetchAllFunctions().then((metadataReady) => {
+-        if (metadataReady) {
+-          this.enrichCurrentFunctionsWithMetadata();
+-          this.showFunctionDialog = true;
+-        }
+-      });
++      if (configFetchSeq !== this.agentConfigFetchSeq || this.agentReloading) {
++        return;
++      }
++      this.enrichCurrentFunctionsWithMetadata();
++      this.initialFunctionId = functionId;
++      this.showFunctionDialog = true;
+     },
+     openContextProviderDialog() {
+       this.showContextProviderDialog = true;
+@@ -1557,7 +1652,10 @@ export default {
        this.currentContextProviders = providers;
      },
      handleUpdateFunctions(selected) {
@@ -226,3 +298,18 @@ index 2fb84ff..e101df8 100644
      },
      handleDialogClosed(saved) {
        if (!saved) {
+@@ -2280,6 +2378,14 @@ export default {
+   width: 100%;
+ }
+ 
++.online-search-provider-item .model-select-wrapper {
++  gap: 10px;
++}
++
++.online-search-provider-item .form-select {
++  min-width: 0;
++}
++
+ .model-row {
+   display: flex;
+   gap: 20px;

@@ -1,0 +1,78 @@
+diff --git a/core/connection.py b/core/connection.py
+index a91f181..7add134 100644
+--- a/core/connection.py
++++ b/core/connection.py
+@@ -902,6 +902,12 @@ class ConnectionHandler:
+             self.logger.bind(tag=TAG).error(f"异步获取差异化配置失败: {e}")
+             private_config = {}
+ 
++        if guide:
++            plugins = private_config.get("plugins")
++            self.ksz_online_search_tools = frozenset(guide.ONLINE_SEARCH_TOOLS).intersection(
++                plugins if isinstance(plugins, dict) else ()
++            )
++
+         init_llm, init_tts, init_memory, init_intent = (
+             False,
+             False,
+@@ -1418,10 +1424,11 @@ class ConnectionHandler:
+         MAX_DEPTH = 5
+         final_answer_instruction = None
+         force_final_answer = False  # 标记是否强制最终回答
+-        embedding_use_tools = bool(getattr(self, "ksz_embedding_use_tools", False))
++        tool_call_mode = getattr(self, "ksz_embedding_use_tools", None)
+         if depth == 0:
+-            self.ksz_embedding_use_tools = False
+-        tool_call_mode = self.intent_type == "function_call" or embedding_use_tools
++            self.ksz_embedding_use_tools = None
++        if tool_call_mode is None:
++            tool_call_mode = self.intent_type == "function_call"
+ 
+         if depth >= MAX_DEPTH:
+             self.logger.bind(tag=TAG).debug(
+diff --git a/core/handle/intentHandler.py b/core/handle/intentHandler.py
+index 5a18ea8..9d0670f 100644
+--- a/core/handle/intentHandler.py
++++ b/core/handle/intentHandler.py
+@@ -41,7 +41,7 @@ async def handle_user_intent(conn: "ConnectionHandler", text):
+         return True
+ 
+     if guide:
+-        conn.ksz_embedding_use_tools = False
++        conn.ksz_embedding_use_tools = None
+         embedding_result = await guide.classify_embedding_intent(conn, text)
+         if embedding_result is not None:
+             conn.sentence_id = str(uuid.uuid4().hex)
+@@ -118,6 +118,11 @@ async def process_intent_result(
+             )
+             function_name = intent_data["function_call"]["name"]
+             if function_name == "continue_chat":
++                if intent_data.get("route") == "direct_answer":
++                    conn.ksz_embedding_use_tools = False
++                return False
++            if guide and guide.search_tool_disabled(conn, function_name):
++                conn.ksz_embedding_use_tools = False
+                 return False
+ 
+             if function_name == getattr(guide, "DEVICE_RETRY_TOOL", None):
+diff --git a/core/providers/tools/unified_tool_manager.py b/core/providers/tools/unified_tool_manager.py
+index f69a6dc..4394b9a 100644
+--- a/core/providers/tools/unified_tool_manager.py
++++ b/core/providers/tools/unified_tool_manager.py
+@@ -2,6 +2,7 @@
+ 
+ from typing import Dict, List, Optional, Any
+ from config.logger import setup_logging
++from core.utils.ksz_extension import guide
+ from plugins_func.register import Action, ActionResponse
+ from .base import ToolType, ToolDefinition, ToolExecutor
+ 
+@@ -37,6 +38,8 @@ class ToolManager:
+             try:
+                 tools = executor.get_tools()
+                 for name, definition in tools.items():
++                    if guide and guide.search_tool_disabled(self.conn, name):
++                        continue
+                     if name in all_tools:
+                         self.logger.warning(f"工具名称冲突: {name}")
+                     all_tools[name] = definition

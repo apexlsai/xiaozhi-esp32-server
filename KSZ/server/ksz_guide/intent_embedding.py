@@ -115,15 +115,19 @@ DEVICE_OTHER_EXAMPLES = (
     "音量是什么意思",
 )
 
+ONLINE_SEARCH_TOOLS = ("yuanbao_search", "web_search")
+ONLINE_SEARCH_INTENTS = {*ONLINE_SEARCH_TOOLS, "movie_search", "nearby_search"}
+
 TOOL_NAMES = {
     "weather": "get_weather",
-    "yuanbao_search": "yuanbao_search",
-    "web_search": "yuanbao_search",
     "take_photo": "self_camera_take_photo",
     "play_music": "play_music",
-    "movie_search": "yuanbao_search",
-    "nearby_search": "yuanbao_search",
 }
+
+
+def select_search_tool(available_tools):
+    return next((name for name in ONLINE_SEARCH_TOOLS if name in available_tools), None)
+
 
 _GREETING_WORDS = frozenset({
     "你好", "您好", "嗨", "哈喽", "嘿", "早上好", "早安", "午安", "下午好", "晚上好", "晚安",
@@ -423,6 +427,8 @@ class EmbeddingIntentClassifier:
     async def classify(self, text, available_tools, language="zh_CN", search_tool=None):
         if not self.configured or not isinstance(text, str) or not text.strip():
             return None
+        if search_tool is None:
+            search_tool = select_search_tool(available_tools)
         explicit_name = explicit_tool_name(text)
         name = explicit_name
         score = 1.0 if explicit_name else 0.0
@@ -439,24 +445,21 @@ class EmbeddingIntentClassifier:
             second_score = ranked[1][1] if len(ranked) > 1 else -1
             margin = score - second_score
             if score < self.threshold or margin < self.margin_threshold:
-                name = search_tool or "yuanbao_search"
+                if search_tool is None:
+                    return None
+                name = search_tool
                 score = max(score, 0.60)
                 margin = max(margin, self.margin_threshold)
 
-        if name == "general_chat":
+        search_intent = name in ONLINE_SEARCH_INTENTS
+        if name == "general_chat" or (search_intent and search_tool is None):
             return {
                 "route": "direct_answer",
                 "confidence": round(max(0.0, min(1.0, score)), 4),
                 "margin": round(max(0.0, min(1.0, margin)), 4),
             }
-        tool_name = TOOL_NAMES.get(name)
-        if not tool_name:
-            return None
-        if name in {"yuanbao_search", "web_search", "movie_search", "nearby_search"} and search_tool:
-            tool_name = search_tool
-        elif tool_name == "web_search":
-            tool_name = "yuanbao_search"
-        if tool_name not in available_tools:
+        tool_name = search_tool if search_intent else TOOL_NAMES.get(name)
+        if tool_name is None or tool_name not in available_tools:
             return None
 
         arguments = {}
