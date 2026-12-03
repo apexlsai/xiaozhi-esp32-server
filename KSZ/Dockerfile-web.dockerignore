@@ -12,6 +12,7 @@
 !KSZ/patches/apexls-profile-management.patch
 !KSZ/patches/online-search-provider-management.patch
 !KSZ/patches/random-joke-management.patch
+!KSZ/patches/qwen-tts-management.patch
 !KSZ/manager-api/
 !KSZ/manager-api/**
 !main/

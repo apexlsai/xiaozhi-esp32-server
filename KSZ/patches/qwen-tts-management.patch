@@ -1,0 +1,13 @@
+--- a/main/manager-api/src/main/resources/db/changelog/db.changelog-master.yaml
++++ b/main/manager-api/src/main/resources/db/changelog/db.changelog-master.yaml
+@@ -851,3 +851,10 @@
+         - sqlFile:
+             encoding: utf8
+             path: classpath:db/changelog/202612031200.sql
++  - changeSet:
++      id: ksz-qwen-tts
++      author: JacobNg1
++      changes:
++        - sqlFile:
++            encoding: utf8
++            path: classpath:db/changelog/ksz-qwen-tts.sql

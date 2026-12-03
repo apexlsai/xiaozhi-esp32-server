@@ -2,6 +2,7 @@ FROM node:18 AS patched-source
 
 WORKDIR /src
 COPY main/xiaozhi-server .
+COPY KSZ/server/tts/qwen_tts.py ./core/providers/tts/qwen_tts.py
 COPY KSZ/patches/vision-language-timeout.patch /tmp/vision-language-timeout.patch
 RUN git apply --check /tmp/vision-language-timeout.patch \
     && git apply /tmp/vision-language-timeout.patch

@@ -915,6 +915,18 @@ wss://<WorkspaceId>.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/inference
 
 若百炼返回 `task-failed`、1011 或连接关闭，服务端会使旧任务与连接失效，防止后续正文继续写入已关闭的连接。正文合成失败不自动重播已发送内容。此修改仅针对百炼任务生命周期，其他 TTS Provider 沿用各自接口。
 
+### Qwen3-TTS 实时语音合成
+
+在 `KSZ/` 目录更新服务端和智控台，智控台启动时添加语音合成模型。
+
+```bash
+docker compose up -d --build xiaozhi-esp32-server-web xiaozhi-esp32-server
+```
+
+在智控台【模型配置】→【语音合成】编辑「Qwen3-TTS 实时」，填入百炼 API Key 后启用。默认地域是 `cn-beijing`，新加坡密钥填写 `ap-southeast-1`。需要指定业务空间时填写 Workspace ID。默认模型为 `qwen3-tts-flash-realtime`。[百炼 WebSocket 接入](https://help.aliyun.com/zh/model-studio/interactive-process-of-qwen-tts-realtime-synthesis)
+
+在该模型的【音色管理】中新增音色，按百炼音色列表填写名称、音色代码和语种。随后在智能体的角色配置中选择模型和音色，保存后让设备重新连接。[百炼音色列表](https://help.aliyun.com/zh/model-studio/qwen-tts-voice-list)
+
 ### 定向语音开发 WebSocket
 
 开发控制端连接 `ws://<SERVER_HOST>:8000/dev/ws` 后，可查询在线设备，并向指定真实设备注入文本；目标设备会沿用原有 LLM、TTS 和 Opus 音频下发流程。
