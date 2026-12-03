@@ -8,7 +8,8 @@ import pytest
 from core.utils.dialogue import Dialogue, Message
 from ksz_guide.prompt import prepare_system_prompt
 from ksz_guide.prompt_owner import agent_owned, request_messages, trim_connection
-from ksz_prompt import CONSUMER_ROLE, compile_messages, compile_system, validate_context
+from ksz_guide import role_patch
+from ksz_prompt import CONSUMER_ROLE, PROFILE_OPENING, compile_messages, compile_system, validate_context
 
 
 def connection(owner="agent"):
@@ -81,6 +82,37 @@ def test_internal_greeting_is_request_state_not_user_history():
     assert request_messages(conn, [], values, kind="idle_greeting") == []
     assert values["ksz_prompt_context"]["turn"]["kind"] == "idle_greeting"
     assert conn.dialogue.dialogue == []
+
+
+@pytest.mark.parametrize("owner", ["agent", "xiaozhi"])
+@pytest.mark.parametrize("target", ["青年-汉语", "儿童-日语"])
+def test_only_a_profile_change_grants_one_opening_across_reconnects(monkeypatch, owner, target):
+    monkeypatch.setattr(role_patch, "_device_openings", role_patch.OrderedDict())
+
+    def connect(name):
+        conn = connection(owner)
+        conn.device_attributes["agent_name"] = name
+        role_patch.observe_opening_profile(conn)
+        return conn
+
+    messages = [{"role": "system", "content": "Keep this role."},
+                {"role": "user", "content": "你好"}]
+
+    def system(conn, **options):
+        values = {}
+        wire = request_messages(conn, messages, values, **options)
+        return compile_system(values["ksz_prompt_context"]) if owner == "agent" else wire[0]["content"]
+
+    assert PROFILE_OPENING not in system(connect("儿童-汉语"))
+    assert PROFILE_OPENING not in system(connect("儿童-汉语-测试"))
+    old_conn = connect(target)
+    assert PROFILE_OPENING not in system(old_conn, kind="idle_greeting")
+    conn = connect(target)
+    assert PROFILE_OPENING not in system(old_conn)
+    assert PROFILE_OPENING in system(conn)
+    conn.dialogue.dialogue.clear()
+    assert PROFILE_OPENING not in system(conn)
+    assert PROFILE_OPENING not in system(connect(target))
 
 
 def test_context_uses_bound_agent_language_when_request_metadata_is_missing():

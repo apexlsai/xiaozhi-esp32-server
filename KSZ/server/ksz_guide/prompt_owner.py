@@ -2,7 +2,7 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from ksz_prompt import CONSUMER_ROLE, DEFAULT_CONTEXT_TURNS, trim_history, valid_context_turns
+from ksz_prompt import CONSUMER_ROLE, DEFAULT_CONTEXT_TURNS, PROFILE_OPENING, trim_history, valid_context_turns
 
 
 def agent_owned(conn):
@@ -72,14 +72,19 @@ def context(conn, values, *, kind=None, depth=0):
 
 
 def request_messages(conn, messages, values, depth=0, kind=None):
+    from .announcement import is_guide_announcement
     from .integration import runtime_for
     from .intent_embedding import external_museum_query
     from .prompt import configured_identity, prepare_system_prompt, venue_prompt
+    from .role_patch import consume_profile_opening
 
     venue = values.get("venue_context")
     mode = values.get("device_mode")
     runtime = runtime_for(conn)
     owned = agent_owned(conn)
+    opening = (depth == 0 and kind in (None, "user") and not is_guide_announcement(conn)
+               and bool(messages) and messages[-1].get("role") == "user"
+               and consume_profile_opening(conn))
     if runtime or mode or owned:
         values.update(configured_identity(conn))
     if messages and messages[-1].get("role") == "user" and runtime:
@@ -87,7 +92,7 @@ def request_messages(conn, messages, values, depth=0, kind=None):
         if isinstance(question, str) and external_museum_query(question, venue):
             values["ksz_external_museum"] = True
     if not owned:
-        if not (runtime or venue or mode == "consumer"):
+        if not (runtime or venue or mode == "consumer" or opening):
             return messages
         messages = list(messages)
         assistant_name = values.get("assistant_name")
@@ -100,15 +105,21 @@ def request_messages(conn, messages, values, depth=0, kind=None):
                 if not replaced:
                     prompt = prepare_system_prompt(conn, "")
             messages[system_index] = {
-                **system, "content": venue_prompt(prompt, venue, mode, assistant_name=assistant_name),
+                **system, "content": venue_prompt(prompt, venue, mode, assistant_name=assistant_name)
+                + ("\n\n" + PROFILE_OPENING if opening else ""),
             }
         elif mode == "consumer":
             messages.insert(0, {
-                "role": "system", "content": venue_prompt("", None, mode, assistant_name=assistant_name),
+                "role": "system", "content": venue_prompt("", None, mode, assistant_name=assistant_name)
+                + ("\n\n" + PROFILE_OPENING if opening else ""),
             })
+        elif opening:
+            messages.insert(0, {"role": "system", "content": PROFILE_OPENING})
         return messages
     trim_connection(conn)
     prompt_context = context(conn, values, kind=kind, depth=depth)
+    if opening:
+        prompt_context["turn"]["profile_opening"] = True
     limit = configured_context_turns(conn)
     if limit is not None:
         prompt_context["context_turns"] = limit

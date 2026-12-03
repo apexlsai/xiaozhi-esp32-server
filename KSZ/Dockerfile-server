@@ -72,6 +72,8 @@ COPY KSZ/patches/random-joke-server.patch /tmp/random-joke-server.patch
 RUN git apply --check /tmp/random-joke-server.patch && git apply /tmp/random-joke-server.patch
 COPY KSZ/patches/online-search-provider-server.patch /tmp/online-search-provider-server.patch
 RUN git apply --check /tmp/online-search-provider-server.patch && git apply /tmp/online-search-provider-server.patch
+COPY KSZ/patches/profile-opening-server.patch /tmp/profile-opening-server.patch
+RUN git apply --check /tmp/profile-opening-server.patch && git apply /tmp/profile-opening-server.patch
 
 FROM ghcr.io/xinnan-tech/xiaozhi-esp32-server:server-base
 

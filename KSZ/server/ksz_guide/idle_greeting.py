@@ -121,7 +121,8 @@ def generate(conn, turn, runtime):
     rule = (
         f"This is a device-initiated idle greeting in {language}, not a reply to a new user message. "
         "Keep the configured character and speak naturally in one or two short sentences: "
-        "greet the visitor or gently invite them to explore or play. Vary the wording using the conversation. "
+        "gently invite the visitor to explore or play without a greeting or self-introduction. "
+        "Vary the wording using the conversation. "
         "Do not claim the visitor said anything, mention timers or system events, or call tools. "
         "Do not invent places, exhibits, activities, or facts. Without reliable location evidence, "
         "use a general invitation. Output only the words to speak, without emoji or stage directions."

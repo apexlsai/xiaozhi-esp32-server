@@ -37,7 +37,7 @@ from .prompt import (
     response_language, venue_prompt,
 )
 from .prompt_owner import agent_owned, configured_context_turns, internal_turn, request_messages, trim_connection
-from .role_patch import handle_profile_change, handle_role_rebind, on_hello as role_on_hello
+from .role_patch import handle_profile_change, handle_role_rebind, observe_opening_profile, on_hello as role_on_hello
 from .runtime import GuideRuntime
 from .search_followup import edition_search_intent
 from .settings import GuideSettings

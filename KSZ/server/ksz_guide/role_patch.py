@@ -1,12 +1,17 @@
 import time
+from collections import OrderedDict
+from threading import Lock
 from typing import Any
 
 from loguru import logger
 
 from core.utils.language import (
     LANGUAGE_AGENT_SUFFIXES,
+    resolve_language_agent_name,
     resolve_language_code_from_agent_name,
 )
+
+from .prompt import response_language
 
 
 TAG = __name__
@@ -26,6 +31,44 @@ _LEGACY_FIELDS = {
     "confirm",
 }
 _pending_reconnects = {}
+_device_openings = OrderedDict()
+_device_openings_lock = Lock()
+
+
+def observe_opening_profile(conn):
+    attributes = conn.device_attributes
+    name = attributes.get("agent_name") or ""
+    role = attributes.get("apexls_role")
+    if not conn.device_id or not (role or name):
+        return
+    if not role:
+        normalized_name = (resolve_language_agent_name(name, "zh-CN") or name.removesuffix("-测试"))
+        normalized_name = normalized_name.replace("－", "-").replace("—", "-")
+        role = next((key for key, prefix in ROLE_AGENT_PREFIXES.items()
+                     if normalized_name == f"{prefix}-汉语"),
+                    normalized_name)
+    profile = (role, response_language(conn))
+    device_id = conn.device_id.upper()
+    owner = object()
+    with _device_openings_lock:
+        previous = _device_openings.pop(device_id, None)
+        pending = previous is not None and (previous[0] != profile or previous[1])
+        _device_openings[device_id] = (profile, pending, owner)
+        if len(_device_openings) > 4096:
+            _device_openings.popitem(last=False)
+        conn.ksz_opening_profile = (device_id, profile, owner)
+
+
+def consume_profile_opening(conn):
+    tracked = getattr(conn, "ksz_opening_profile", None)
+    if tracked is None:
+        return False
+    device_id, profile, owner = tracked
+    with _device_openings_lock:
+        if _device_openings.get(device_id) != (profile, True, owner):
+            return False
+        _device_openings[device_id] = (profile, False, owner)
+        return True
 
 
 def resolve_role_agent_name(current_agent_name: Any, language: Any, role: Any):
