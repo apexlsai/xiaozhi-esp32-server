@@ -25,6 +25,8 @@ COPY KSZ/patches/apexls-profile-management.patch /tmp/apexls-profile-management.
 RUN git apply --ignore-space-change --check /tmp/apexls-profile-management.patch && git apply --ignore-space-change /tmp/apexls-profile-management.patch
 COPY KSZ/patches/online-search-provider-management.patch /tmp/online-search-provider-management.patch
 RUN git apply --check /tmp/online-search-provider-management.patch && git apply /tmp/online-search-provider-management.patch
+COPY KSZ/patches/random-joke-management.patch /tmp/random-joke-management.patch
+RUN git apply --check /tmp/random-joke-management.patch && git apply /tmp/random-joke-management.patch
 
 FROM node:18 AS web-builder
 WORKDIR /app

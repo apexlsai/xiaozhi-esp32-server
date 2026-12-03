@@ -1,0 +1,13 @@
+--- a/main/manager-api/src/main/resources/db/changelog/db.changelog-master.yaml
++++ b/main/manager-api/src/main/resources/db/changelog/db.changelog-master.yaml
+@@ -844,3 +844,10 @@
+         - sqlFile:
+             encoding: utf8
+             path: classpath:db/changelog/ksz-agent-apexls-profile.sql
++  - changeSet:
++      id: 202612031200
++      author: JacobNg1
++      changes:
++        - sqlFile:
++            encoding: utf8
++            path: classpath:db/changelog/202612031200.sql

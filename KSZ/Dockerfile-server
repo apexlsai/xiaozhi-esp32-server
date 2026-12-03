@@ -68,6 +68,8 @@ COPY KSZ/patches/apexls-profile-server.patch /tmp/apexls-profile-server.patch
 RUN git apply --check /tmp/apexls-profile-server.patch && git apply /tmp/apexls-profile-server.patch
 COPY KSZ/patches/embedding-device-routing.patch /tmp/embedding-device-routing.patch
 RUN git apply --check /tmp/embedding-device-routing.patch && git apply /tmp/embedding-device-routing.patch
+COPY KSZ/patches/random-joke-server.patch /tmp/random-joke-server.patch
+RUN git apply --check /tmp/random-joke-server.patch && git apply /tmp/random-joke-server.patch
 COPY KSZ/patches/online-search-provider-server.patch /tmp/online-search-provider-server.patch
 RUN git apply --check /tmp/online-search-provider-server.patch && git apply /tmp/online-search-provider-server.patch
 

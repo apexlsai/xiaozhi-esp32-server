@@ -92,6 +92,12 @@ DEFAULT_EXAMPLES = {
         "周边哪里可以吃饭",
         "附近有什么咖啡店",
     ],
+    "random_joke": [
+        "讲个笑话",
+        "说个冷笑话",
+        "逗我开心一下",
+        "来个有趣的段子",
+    ],
 }
 
 DEVICE_VOLUME_EXAMPLES = (
@@ -122,6 +128,7 @@ TOOL_NAMES = {
     "weather": "get_weather",
     "take_photo": "self_camera_take_photo",
     "play_music": "play_music",
+    "random_joke": "random_joke",
 }
 
 
@@ -223,6 +230,8 @@ def explicit_tool_name(text):
         return "nearby_search"
     if re.search(r"推荐.*(?:歌曲|音乐|专辑)|(?:歌曲|音乐|专辑).*(?:推荐|好听|最近)", text):
         return "yuanbao_search"
+    if re.search(r"笑话|段子|逗我|讲个有趣的|说个有趣的", text):
+        return "random_joke"
     return None
 
 
@@ -470,7 +479,7 @@ class EmbeddingIntentClassifier:
             arguments["lang"] = language
         elif name == "play_music":
             arguments["song_name"] = extract_music_query(text)
-        else:
+        elif name != "random_joke":
             arguments["query"] = extract_search_query(text)
         if name == "nearby_search":
             return {"function_call": {"name": tool_name, "arguments": arguments}, "nearby": True}

@@ -11,6 +11,7 @@
 !KSZ/patches/agent-context-turns-management.patch
 !KSZ/patches/apexls-profile-management.patch
 !KSZ/patches/online-search-provider-management.patch
+!KSZ/patches/random-joke-management.patch
 !KSZ/manager-api/
 !KSZ/manager-api/**
 !main/
