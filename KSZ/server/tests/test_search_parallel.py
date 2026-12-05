@@ -36,9 +36,12 @@ async def test_model_selected_search_queues_feedback_once_before_tools(chat_conn
     chat_conn.loop = asyncio.get_running_loop()
     chat_conn.intent_type = "function_call"
     chat_conn.stop_event = threading.Event()
-    chat_conn.tool_feedback = CameraFeedbackScheduler(chat_conn, choose=lambda phrases: phrases[0])
+    chat_conn.features = {"emoji": True}
+    chat_conn.tool_feedback = CameraFeedbackScheduler(chat_conn, choose=lambda phrases: phrases[1])
     chat_conn.tts.tts_tool_feedback = chat_conn.tts.tts_complete_sentence
     chat_conn.func_handler.has_tool = lambda name: name in tools
+    phrase = SEARCH_PHRASES["zh-CN"][1]
+    answer = "根据检索结果确认的回答。"
     prompts_at_dispatch = []
 
     async def execute(conn, call):
@@ -56,12 +59,23 @@ async def test_model_selected_search_queues_feedback_once_before_tools(chat_conn
             ))
             for index, name in enumerate(tools)
         ])]),
-        iter([("根据检索结果确认的回答。", None)]),
+        iter([("😌" + answer, None)]),
     ]
     await asyncio.to_thread(chat_conn.chat, "搜索一下APEC领导人峰会")
-    assert spoken(chat_conn) == SEARCH_PHRASES["zh-CN"][0] + "根据检索结果确认的回答。"
-    assert assistant_text(chat_conn) == ["根据检索结果确认的回答。"]
-    assert prompts_at_dispatch == [(tool, SEARCH_PHRASES["zh-CN"][0]) for tool in tools]
+    assert spoken(chat_conn) == phrase + answer
+    assert assistant_text(chat_conn) == [answer]
+    assert prompts_at_dispatch == [(tool, phrase) for tool in tools]
+
+    def wire_events():
+        wire = [json.loads(item.args[0]) for item in chat_conn.websocket.send.await_args_list]
+        return [item.get("emotion", item.get("state")) for item in wire]
+
+    assert wire_events() == ["thinking"]
+    for part in phrase.rstrip("。").split("，"):
+        await _send_sentence_start(chat_conn, part, chat_conn.sentence_id)
+    assert wire_events() == ["thinking", "sentence_start", "sentence_start"]
+    await _send_sentence_start(chat_conn, answer, chat_conn.sentence_id)
+    assert wire_events() == ["thinking", "sentence_start", "sentence_start", "relaxed", "sentence_start"]
 
 
 @pytest.mark.asyncio
@@ -116,10 +130,12 @@ async def test_embedding_search_sends_thinking_and_answer_emotions(
     emotions = [message.emotion_context for message in queued if message.content_type == ContentType.EMOTION]
     assert [context.emotion for context in emotions] == ([answer_emotion] if emoji_enabled else [])
     context = emotions[0] if emotions else None
+    await _send_sentence_start(chat_conn, SEARCH_PHRASES["en"][0].rstrip("."), chat_conn.sentence_id)
     await _send_sentence_start(chat_conn, answer, chat_conn.sentence_id, context)
     wire = [json.loads(item.args[0]) for item in chat_conn.websocket.send.await_args_list]
     assert [item.get("emotion", item.get("state")) for item in wire] == (
-        ["thinking", answer_emotion, "sentence_start"] if emoji_enabled else ["sentence_start"]
+        ["thinking", "sentence_start", answer_emotion, "sentence_start"]
+        if emoji_enabled else ["sentence_start", "sentence_start"]
     )
 
 

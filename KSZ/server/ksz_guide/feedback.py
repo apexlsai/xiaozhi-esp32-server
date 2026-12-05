@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from core.providers.tts.dto.dto import ContentType, SentenceType, TTSMessageDTO
 from core.utils.tool_feedback import ToolFeedbackScheduler
+from .intent_embedding import normalize_intent_text
 from .vision import vision_language
 from .tts import tts_complete_sentence
 
@@ -86,11 +87,19 @@ class CameraWait:
     timer: object = None
 
 
+@dataclass
+class SearchFeedback:
+    sentence_id: str
+    remaining_text: str
+    answer_emotion: tuple[str, str] | None = None
+
+
 class CameraFeedbackScheduler(ToolFeedbackScheduler):
     def __init__(self, conn, timer_factory=threading.Timer, choose=random.choice):
         super().__init__(conn, timer_factory)
         self.choose = choose
         self.camera = None
+        self.search_feedback = None
         self.used = {}
         self.last_phrase = {}
 
@@ -198,9 +207,32 @@ class CameraFeedbackScheduler(ToolFeedbackScheduler):
                     TTSMessageDTO(sentence_id, SentenceType.FIRST, ContentType.ACTION)
                 )
             phrase = self.choose(SEARCH_PHRASES[self._language()])
+            self.search_feedback = SearchFeedback(sentence_id, normalize_intent_text(phrase))
             tts_complete_sentence(self.conn, phrase, sentence_id, feedback=True)
             self.announced = {item for item in self.announced if item[0] == sentence_id}
             self.announced.add(key)
+            return True
+
+    def search_sentence_start(self, text, sentence_id):
+        with self.lock:
+            feedback = self.search_feedback
+            if feedback is None or feedback.sentence_id != sentence_id:
+                return False, None
+            if text is None:
+                return True, None
+            part = normalize_intent_text(text)
+            if part and feedback.remaining_text.startswith(part):
+                feedback.remaining_text = feedback.remaining_text[len(part):]
+                return True, None
+            self.search_feedback = None
+            return False, feedback.answer_emotion
+
+    def defer_search_answer_emotion(self, sentence_id, emoji, emotion):
+        with self.lock:
+            feedback = self.search_feedback
+            if feedback is None or feedback.sentence_id != sentence_id:
+                return False
+            feedback.answer_emotion = (emoji, emotion)
             return True
 
     def schedule(self, tool_name, call_id, sentence_id):
@@ -281,6 +313,7 @@ class CameraFeedbackScheduler(ToolFeedbackScheduler):
                 timer.cancel()
             self.timers.clear()
             self.announced.clear()
+            self.search_feedback = None
 
 
 def camera_image_received(conn, request=None, *, legacy_mcp=False, sentence_id=None):

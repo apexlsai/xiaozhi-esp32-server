@@ -53,8 +53,8 @@ from .visual_context import (
 )
 from .tts import tts_complete_sentence
 from .thinking import (
-    close_thinking, finish_thinking, finish_thinking_later, send_response_emotion,
-    start_thinking, thinking_scope,
+    close_thinking, finish_thinking, finish_thinking_later, prepare_sentence_emotion,
+    send_response_emotion, start_thinking, thinking_scope,
 )
 from .geographic_location import (
     apply_location, close_location, location_context, location_description, location_value,

@@ -8,6 +8,7 @@ import pytest
 
 from core.handle.abortHandle import handleAbortMessage
 from core.handle.sendAudioHandle import _send_sentence_start, send_tts_message
+from ksz_guide.feedback import CameraFeedbackScheduler, SEARCH_PHRASES
 from ksz_guide.thinking import (
     close_thinking, finish_thinking, send_response_emotion, start_thinking,
 )
@@ -94,6 +95,38 @@ async def test_stop_without_audio_resets_expression(ready):
     await shown(ready)
     await send_tts_message(ready, "stop", sentence_id=ready.sentence_id)
     assert [item.get("emotion", item.get("state")) for item in wire(ready)] == ["thinking", "neutral", "stop"]
+
+
+async def test_search_feedback_shows_thinking_again_and_abort_clears_it(ready):
+    ready.stop_event = threading.Event()
+    ready.clear_queues = Mock()
+    ready.tool_feedback = CameraFeedbackScheduler(ready, choose=lambda phrases: phrases[0])
+    ready.tts.tts_tool_feedback = ready.tts.tts_complete_sentence
+    await shown(ready)
+    await _send_sentence_start(ready, "前一句。", ready.sentence_id)
+    assert ready.tool_feedback.announce_search(ready.sentence_id)
+    await _send_sentence_start(ready, SEARCH_PHRASES["zh-CN"][0], ready.sentence_id)
+    await send_response_emotion(ready, "🙂", "happy", ready.sentence_id)
+    await handleAbortMessage(ready)
+    assert [item.get("emotion", item.get("state")) for item in wire(ready)] == [
+        "thinking", "neutral", "sentence_start", "thinking", "sentence_start", "neutral", "stop",
+    ]
+
+
+async def test_search_thinking_clears_after_queued_feedback_plays(ready, monkeypatch):
+    ready.stop_event = threading.Event()
+    ready.tool_feedback = CameraFeedbackScheduler(ready, choose=lambda phrases: phrases[0])
+    ready.tts.tts_tool_feedback = ready.tts.tts_complete_sentence
+    assert ready.tool_feedback.announce_search(ready.sentence_id)
+
+    async def drain_audio(conn):
+        await _send_sentence_start(conn, SEARCH_PHRASES["zh-CN"][0], conn.sentence_id)
+
+    monkeypatch.setattr("core.handle.sendAudioHandle._wait_for_audio_completion", drain_audio)
+    await send_tts_message(ready, "stop", sentence_id=ready.sentence_id)
+    assert [item.get("emotion", item.get("state")) for item in wire(ready)] == [
+        "thinking", "sentence_start", "neutral", "stop",
+    ]
 
 
 async def test_abort_resets_and_late_model_emotion_is_ignored(ready):
