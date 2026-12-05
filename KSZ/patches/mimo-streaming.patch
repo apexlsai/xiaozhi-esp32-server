@@ -35,10 +35,10 @@ index 145b5d6..c817e1f 100644
          # 使用链接的sample_rate
          wav_bytes = opus_datas_to_wav_bytes(tts_result, sample_rate=conn.sample_rate)
 diff --git a/core/providers/tts/mimo.py b/core/providers/tts/mimo.py
-index 2264f4d..4ac8efc 100644
+index 2264f4d..0452f1e 100644
 --- a/core/providers/tts/mimo.py
 +++ b/core/providers/tts/mimo.py
-@@ -1,77 +1,200 @@
+@@ -1,77 +1,208 @@
 +import asyncio
  import base64
 +import hashlib
@@ -68,6 +68,10 @@ index 2264f4d..4ac8efc 100644
 +
  
  class TTSProvider(TTSProviderBase):
++    TTS_PARAM_CONFIG = (
++        ("ttsVolume", "volume_gain", 0.0, 2.0, 1.0, None),
++    )
++
      def __init__(self, config, delete_audio_file):
          super().__init__(config, delete_audio_file)
 +        if self.delete_audio_file:
@@ -88,6 +92,8 @@ index 2264f4d..4ac8efc 100644
 +        self.voice = voice or config.get("voice") or "mimo_default"
 +        self.audio_file_type = config.get("format") or "wav"
 +        self.style = description or (config.get("style") or "").strip()
++        self.volume_gain = 1.0
++        self._apply_percentage_params(config)
          self.emotion_style_enabled = str(
              config.get("emotion_style_enabled", False)
          ).lower() in ("true", "1", "yes")
@@ -255,6 +261,8 @@ index 2264f4d..4ac8efc 100644
 +                return
 +            if pcm and sample_rate != PCM_SAMPLE_RATE:
 +                pcm, rate_state = audioop.ratecv(pcm, 2, 1, PCM_SAMPLE_RATE, sample_rate, rate_state)
++            if pcm and self.volume_gain != 1.0:
++                pcm = audioop.mul(pcm, 2, self.volume_gain)
 +            if encoder:
 +                encoder.encode_pcm_to_opus_stream(pcm, final, send_frame)
 +            else:

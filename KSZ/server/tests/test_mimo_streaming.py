@@ -147,3 +147,20 @@ def test_nonstream_file_download_preserves_requested_format(monkeypatch, tmp_pat
     assert filename.read_bytes() == b"abc"
     assert payloads[0]["audio"] == {"format": "wav", "voice": "mimo_default"}
     assert payloads[0]["stream"] is False
+
+
+@pytest.mark.parametrize("volume, expected", [(-100, 0), (0, 1000), (100, 2000)])
+def test_volume_adjustment_is_applied_to_streaming_pcm(volume, expected):
+    provider = provider_for(ttsVolume=volume)
+    provider.conn.sample_rate = 24000
+    provider.conn.audio_format = "pcm"
+
+    async def stream_pcm(text, emotion_context, on_pcm):
+        on_pcm((1000).to_bytes(2, "little", signed=True) * 1440)
+
+    provider._stream_pcm = stream_pcm
+    packets = []
+    provider.to_tts_stream("您好", opus_handler=packets.append)
+
+    assert provider.volume_gain == {-100: 0.0, 0: 1.0, 100: 2.0}[volume]
+    assert int.from_bytes(packets[0][:2], "little", signed=True) == expected
