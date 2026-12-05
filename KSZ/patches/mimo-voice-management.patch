@@ -1,0 +1,388 @@
+diff --git a/main/manager-api/src/main/java/xiaozhi/modules/config/service/impl/ConfigServiceImpl.java b/main/manager-api/src/main/java/xiaozhi/modules/config/service/impl/ConfigServiceImpl.java
+index b8ab57d..6a7acb4 100644
+--- a/main/manager-api/src/main/java/xiaozhi/modules/config/service/impl/ConfigServiceImpl.java
++++ b/main/manager-api/src/main/java/xiaozhi/modules/config/service/impl/ConfigServiceImpl.java
+@@ -98,6 +98,7 @@ public class ConfigServiceImpl implements ConfigService {
+                 null,
+                 null,
+                 null,
++                null,
+                 agent.getVadModelId(),
+                 agent.getAsrModelId(),
+                 null,
+@@ -147,12 +148,16 @@ public class ConfigServiceImpl implements ConfigService {
+         String voice = null;
+         String referenceAudio = null;
+         String referenceText = null;
++        String voiceDescription = null;
+         String language = null;
+         TimbreDetailsVO timbre = timbreService.get(agent.getTtsVoiceId());
+         if (timbre != null) {
+             voice = timbre.getTtsVoice();
+             referenceAudio = timbre.getReferenceAudio();
+             referenceText = timbre.getReferenceText();
++            if (Objects.equals(timbre.getTtsModelId(), agent.getTtsModelId())) {
++                voiceDescription = StringUtils.trimToNull(timbre.getVoiceDescription());
++            }
+             // 优先使用用户选择的语言，如果没有则使用音色支持的第一个语言
+             if (StringUtils.isNotBlank(agent.getTtsLanguage())) {
+                 language = agent.getTtsLanguage();
+@@ -246,6 +251,7 @@ public class ConfigServiceImpl implements ConfigService {
+                 voice,
+                 referenceAudio,
+                 referenceText,
++                voiceDescription,
+                 language,
+                 agent.getTtsVolume(),
+                 agent.getTtsRate(),
+@@ -425,6 +431,7 @@ public class ConfigServiceImpl implements ConfigService {
+      * @param voice          音色
+      * @param referenceAudio 参考音频路径
+      * @param referenceText  参考文本
++     * @param voiceDescription 声音描述
+      * @param vadModelId     VAD模型ID
+      * @param asrModelId     ASR模型ID
+      * @param llmModelId     LLM模型ID
+@@ -440,6 +447,7 @@ public class ConfigServiceImpl implements ConfigService {
+             String voice,
+             String referenceAudio,
+             String referenceText,
++            String voiceDescription,
+             String language,
+             Integer ttsVolume,
+             Integer ttsRate,
+@@ -477,23 +485,28 @@ public class ConfigServiceImpl implements ConfigService {
+                 typeConfig.put(model.getId(), model.getConfigJson());
+                 // 如果是TTS类型，添加private_voice属性
+                 if ("TTS".equals(modelTypes[i])) {
++                    Map<String, Object> map = new HashMap<>(model.getConfigJson());
++                    typeConfig.put(model.getId(), map);
+                     if (voice != null)
+-                        ((Map<String, Object>) model.getConfigJson()).put("private_voice", voice);
++                        map.put("private_voice", voice);
++                    if (voiceDescription != null && "mimo".equals(map.get("type"))) {
++                        map.put("private_voice", StringUtils.defaultString(voice));
++                        map.put("voice_description", voiceDescription);
++                    }
+                     if (referenceAudio != null)
+-                        ((Map<String, Object>) model.getConfigJson()).put("ref_audio", referenceAudio);
++                        map.put("ref_audio", referenceAudio);
+                     if (referenceText != null)
+-                        ((Map<String, Object>) model.getConfigJson()).put("ref_text", referenceText);
++                        map.put("ref_text", referenceText);
+                     if (language != null)
+-                        ((Map<String, Object>) model.getConfigJson()).put("language", language);
++                        map.put("language", language);
+                     if (ttsVolume != null)
+-                        ((Map<String, Object>) model.getConfigJson()).put("ttsVolume", ttsVolume);
++                        map.put("ttsVolume", ttsVolume);
+                     if (ttsRate != null)
+-                        ((Map<String, Object>) model.getConfigJson()).put("ttsRate", ttsRate);
++                        map.put("ttsRate", ttsRate);
+                     if (ttsPitch != null)
+-                        ((Map<String, Object>) model.getConfigJson()).put("ttsPitch", ttsPitch);
++                        map.put("ttsPitch", ttsPitch);
+ 
+                     // 火山引擎声音克隆需要替换resource_id
+-                    Map<String, Object> map = (Map<String, Object>) model.getConfigJson();
+                     if (Constant.VOICE_CLONE_HUOSHAN_DOUBLE_STREAM.equals(map.get("type"))) {
+                         // 如果voice是”S_”开头的，使用seed-icl-1.0
+                         if (voice != null && voice.startsWith("S_")) {
+diff --git a/main/manager-api/src/main/java/xiaozhi/modules/timbre/controller/TimbreController.java b/main/manager-api/src/main/java/xiaozhi/modules/timbre/controller/TimbreController.java
+index ff420c0..31eeb58 100644
+--- a/main/manager-api/src/main/java/xiaozhi/modules/timbre/controller/TimbreController.java
++++ b/main/manager-api/src/main/java/xiaozhi/modules/timbre/controller/TimbreController.java
+@@ -2,6 +2,7 @@ package xiaozhi.modules.timbre.controller;
+ 
+ import java.util.Map;
+ 
++import org.apache.commons.lang3.StringUtils;
+ import org.apache.shiro.authz.annotation.RequiresPermissions;
+ import org.springframework.web.bind.annotation.GetMapping;
+ import org.springframework.web.bind.annotation.PathVariable;
+@@ -18,9 +19,12 @@ import io.swagger.v3.oas.annotations.Parameters;
+ import io.swagger.v3.oas.annotations.tags.Tag;
+ import lombok.AllArgsConstructor;
+ import xiaozhi.common.constant.Constant;
++import xiaozhi.common.exception.RenException;
+ import xiaozhi.common.page.PageData;
+ import xiaozhi.common.utils.Result;
+ import xiaozhi.common.validator.ValidatorUtils;
++import xiaozhi.modules.model.entity.ModelConfigEntity;
++import xiaozhi.modules.model.service.ModelConfigService;
+ import xiaozhi.modules.timbre.dto.TimbreDataDTO;
+ import xiaozhi.modules.timbre.dto.TimbrePageDTO;
+ import xiaozhi.modules.timbre.service.TimbreService;
+@@ -38,6 +42,7 @@ import xiaozhi.modules.timbre.vo.TimbreDetailsVO;
+ @Tag(name = "音色管理")
+ public class TimbreController {
+     private final TimbreService timbreService;
++    private final ModelConfigService modelConfigService;
+ 
+     @GetMapping
+     @Operation(summary = "分页查找")
+@@ -65,7 +70,7 @@ public class TimbreController {
+     @Operation(summary = "音色保存")
+     @RequiresPermissions("sys:role:superAdmin")
+     public Result<Void> save(@RequestBody TimbreDataDTO dto) {
+-        ValidatorUtils.validateEntity(dto);
++        validateVoice(dto);
+         timbreService.save(dto);
+         return new Result<>();
+     }
+@@ -76,11 +81,26 @@ public class TimbreController {
+     public Result<Void> update(
+             @PathVariable String id,
+             @RequestBody TimbreDataDTO dto) {
+-        ValidatorUtils.validateEntity(dto);
++        validateVoice(dto);
+         timbreService.update(id, dto);
+         return new Result<>();
+     }
+ 
++    private void validateVoice(TimbreDataDTO dto) {
++        ValidatorUtils.validateEntity(dto);
++        if (StringUtils.isNotBlank(dto.getTtsVoice())) {
++            return;
++        }
++        ModelConfigEntity model = modelConfigService.getModelByIdFromCache(dto.getTtsModelId());
++        if (model == null || model.getConfigJson() == null || !"mimo".equals(model.getConfigJson().get("type"))) {
++            throw new RenException("请填写音色编码");
++        }
++        if (StringUtils.isBlank(dto.getVoiceDescription())) {
++            throw new RenException("请填写音色编码或声音描述");
++        }
++        dto.setTtsVoice("");
++    }
++
+     @PostMapping("/delete")
+     @Operation(summary = "音色删除")
+     @RequiresPermissions("sys:role:superAdmin")
+@@ -89,4 +109,4 @@ public class TimbreController {
+         return new Result<>();
+     }
+ 
+-}
+\ No newline at end of file
++}
+diff --git a/main/manager-api/src/main/java/xiaozhi/modules/timbre/dto/TimbreDataDTO.java b/main/manager-api/src/main/java/xiaozhi/modules/timbre/dto/TimbreDataDTO.java
+index 3f43b53..57ecdf1 100644
+--- a/main/manager-api/src/main/java/xiaozhi/modules/timbre/dto/TimbreDataDTO.java
++++ b/main/manager-api/src/main/java/xiaozhi/modules/timbre/dto/TimbreDataDTO.java
+@@ -3,6 +3,7 @@ package xiaozhi.modules.timbre.dto;
+ import io.swagger.v3.oas.annotations.media.Schema;
+ import jakarta.validation.constraints.Min;
+ import jakarta.validation.constraints.NotBlank;
++import jakarta.validation.constraints.Size;
+ import lombok.Data;
+ 
+ /**
+@@ -41,9 +42,12 @@ public class TimbreDataDTO {
+     private String ttsModelId;
+ 
+     @Schema(description = "音色编码")
+-    @NotBlank(message = "{timbre.ttsVoice.require}")
+     private String ttsVoice;
+ 
++    @Schema(description = "声音描述")
++    @Size(max = 1000)
++    private String voiceDescription;
++
+     @Schema(description = "音频播放地址")
+     private String voiceDemo;
+ }
+diff --git a/main/manager-api/src/main/java/xiaozhi/modules/timbre/entity/TimbreEntity.java b/main/manager-api/src/main/java/xiaozhi/modules/timbre/entity/TimbreEntity.java
+index d7b192a..b1c6975 100644
+--- a/main/manager-api/src/main/java/xiaozhi/modules/timbre/entity/TimbreEntity.java
++++ b/main/manager-api/src/main/java/xiaozhi/modules/timbre/entity/TimbreEntity.java
+@@ -51,6 +51,8 @@ public class TimbreEntity {
+     @Schema(description = "音色编码")
+     private String ttsVoice;
+ 
++    private String voiceDescription;
++
+     @Schema(description = "音频播放地址")
+     private String voiceDemo;
+ 
+diff --git a/main/manager-api/src/main/java/xiaozhi/modules/timbre/vo/TimbreDetailsVO.java b/main/manager-api/src/main/java/xiaozhi/modules/timbre/vo/TimbreDetailsVO.java
+index be32b43..ea3a980 100644
+--- a/main/manager-api/src/main/java/xiaozhi/modules/timbre/vo/TimbreDetailsVO.java
++++ b/main/manager-api/src/main/java/xiaozhi/modules/timbre/vo/TimbreDetailsVO.java
+@@ -40,6 +40,8 @@ public class TimbreDetailsVO implements Serializable {
+     @Schema(description = "音色编码")
+     private String ttsVoice;
+ 
++    private String voiceDescription;
++
+     @Schema(description = "音频播放地址")
+     private String voiceDemo;
+ 
+diff --git a/main/manager-api/src/main/resources/db/changelog/db.changelog-master.yaml b/main/manager-api/src/main/resources/db/changelog/db.changelog-master.yaml
+index d715fca..208ac72 100644
+--- a/main/manager-api/src/main/resources/db/changelog/db.changelog-master.yaml
++++ b/main/manager-api/src/main/resources/db/changelog/db.changelog-master.yaml
+@@ -872,3 +872,16 @@ databaseChangeLog:
+         - sqlFile:
+             encoding: utf8
+             path: classpath:db/changelog/ksz-qwen-tts-audio-params.sql
++  - changeSet:
++      id: ksz-mimo-voice-description
++      author: JacobNg1
++      preConditions:
++        - onFail: MARK_RAN
++        - not:
++            - columnExists:
++                tableName: ai_tts_voice
++                columnName: voice_description
++      changes:
++        - sqlFile:
++            encoding: utf8
++            path: classpath:db/changelog/ksz-mimo-voice-description.sql
+diff --git a/main/manager-web/src/apis/module/timbre.js b/main/manager-web/src/apis/module/timbre.js
+index 5015cf5..217bfd1 100644
+--- a/main/manager-web/src/apis/module/timbre.js
++++ b/main/manager-web/src/apis/module/timbre.js
+@@ -39,6 +39,7 @@ export default {
+                 sort: params.sort,
+                 ttsModelId: params.ttsModelId,
+                 ttsVoice: params.voiceCode,
++                voiceDescription: params.voiceDescription,
+                 voiceDemo: params.voiceDemo || ''
+             }))
+             .success((res) => {
+@@ -82,6 +83,7 @@ export default {
+                 sort: params.sort,
+                 ttsModelId: params.ttsModelId,
+                 ttsVoice: params.voiceCode,
++                voiceDescription: params.voiceDescription,
+                 voiceDemo: params.voiceDemo || ''
+             }))
+             .success((res) => {
+diff --git a/main/manager-web/src/components/TtsModel.vue b/main/manager-web/src/components/TtsModel.vue
+index 73cd6e4..7ca8a2c 100644
+--- a/main/manager-web/src/components/TtsModel.vue
++++ b/main/manager-web/src/components/TtsModel.vue
+@@ -14,7 +14,8 @@
+           </el-table-column>
+           <el-table-column :label="$t('ttsModel.voiceCode')" align="center">
+             <template slot-scope="scope">
+-              <el-input v-if="scope.row.editing" v-model="scope.row.voiceCode"></el-input>
++              <el-input v-if="scope.row.editing" v-model.trim="scope.row.voiceCode"
++                :placeholder="supportsVoiceDescription ? $t('ttsModel.mimoVoiceCodePlaceholder') : ''"></el-input>
+               <span v-else>{{ scope.row.voiceCode }}</span>
+             </template>
+           </el-table-column>
+@@ -30,6 +31,13 @@
+               <span v-else>{{ scope.row.languageType }}</span>
+             </template>
+           </el-table-column>
++          <el-table-column v-if="supportsVoiceDescription" :label="$t('ttsModel.voiceDescription')" min-width="220">
++            <template slot-scope="scope">
++              <el-input v-if="scope.row.editing" v-model.trim="scope.row.voiceDescription" type="textarea"
++                :rows="2" maxlength="1000" :placeholder="$t('ttsModel.voiceDescriptionPlaceholder')"></el-input>
++              <span v-else>{{ scope.row.voiceDescription || '—' }}</span>
++            </template>
++          </el-table-column>
+           <el-table-column v-if="!showReferenceColumns" :label="$t('ttsModel.preview')" align="center" class-name="audio-column">
+             <template slot-scope="scope">
+               <div class="custom-audio-container">
+@@ -169,6 +177,9 @@ export default {
+     }
+   },
+   computed: {
++    supportsVoiceDescription() {
++      return this.modelConfig?.configJson?.type === 'mimo';
++    },
+     filteredTtsModels() {
+       return this.ttsModels.filter(model =>
+         model.voiceName.toLowerCase().includes(this.searchQuery.toLowerCase())
+@@ -211,6 +222,7 @@ export default {
+             .map(item => ({
+               id: item.id || '',
+               voiceCode: item.ttsVoice || '',
++              voiceDescription: item.voiceDescription || '',
+               voiceName: item.name || this.$t('ttsModel.unnamedVoice'),
+               languageType: item.languages || '',
+               remark: item.remark || '',
+@@ -358,9 +370,11 @@ export default {
+     },
+ 
+     saveEdit(row) {
+-      if (!row.voiceCode || !row.voiceName || !row.languageType) {
++      const hasVoice = row.voiceCode || (this.supportsVoiceDescription && row.voiceDescription);
++      if (!hasVoice || !row.voiceName || !row.languageType) {
+         this.$message.error({
+-          message: this.$t('ttsModel.voiceCodeNameLanguageRequired'),
++          message: this.$t(this.supportsVoiceDescription
++            ? 'ttsModel.mimoVoiceRequired' : 'ttsModel.voiceCodeNameLanguageRequired'),
+           showClose: true
+         });
+         return;
+@@ -370,6 +384,7 @@ export default {
+         const params = {
+           id: row.id,
+           voiceCode: row.voiceCode,
++          voiceDescription: this.supportsVoiceDescription ? row.voiceDescription : undefined,
+           voiceName: row.voiceName,
+           languageType: row.languageType,
+           remark: row.remark,
+@@ -456,6 +471,7 @@ export default {
+ 
+       const newRow = {
+         voiceCode: '',
++        voiceDescription: '',
+         voiceName: '',
+         languageType: this.$t('editVoiceDialog.defaultLanguageType'),
+         voiceDemo: '',
+@@ -704,4 +720,4 @@ export default {
+   flex-shrink: 0;
+   margin: 2px !important;
+ }
+-</style>
+\ No newline at end of file
++</style>
+diff --git a/main/manager-web/src/i18n/en.js b/main/manager-web/src/i18n/en.js
+index b6fd434..6d61fd6 100644
+--- a/main/manager-web/src/i18n/en.js
++++ b/main/manager-web/src/i18n/en.js
+@@ -1155,6 +1155,10 @@ export default {
+   'ttsModel.preview': 'Preview',
+   'ttsModel.enterMp3Url': 'Please enter MP3 URL',
+   'ttsModel.remark': 'Remark',
++  'ttsModel.voiceDescription': 'Voice description',
++  'ttsModel.voiceDescriptionPlaceholder': 'For example, a warm young woman with a lively pace',
++  'ttsModel.mimoVoiceCodePlaceholder': 'Leave blank to design a voice',
++  'ttsModel.mimoVoiceRequired': 'Enter a name, a language, and a voice code or description',
+   'ttsModel.enterRemark': 'This is a remark',
+   'ttsModel.referenceAudioPath': 'Reference Audio Path',
+   'ttsModel.enterReferenceAudio': 'This is the reference audio path',
+diff --git a/main/manager-web/src/i18n/zh_CN.js b/main/manager-web/src/i18n/zh_CN.js
+index fb4bf4a..97a995b 100644
+--- a/main/manager-web/src/i18n/zh_CN.js
++++ b/main/manager-web/src/i18n/zh_CN.js
+@@ -1155,6 +1155,10 @@ export default {
+   'ttsModel.preview': '试听',
+   'ttsModel.enterMp3Url': '请输入MP3地址',
+   'ttsModel.remark': '备注',
++  'ttsModel.voiceDescription': '声音描述',
++  'ttsModel.voiceDescriptionPlaceholder': '例如：年轻女声，语气亲切，语速稍快',
++  'ttsModel.mimoVoiceCodePlaceholder': '留空时用描述生成音色',
++  'ttsModel.mimoVoiceRequired': '请填写音色名称、语种，以及音色编码或声音描述',
+   'ttsModel.enterRemark': '这里是备注',
+   'ttsModel.referenceAudioPath': '克隆音频路径',
+   'ttsModel.enterReferenceAudio': '这里是克隆音频路径',
+diff --git a/main/manager-web/src/i18n/zh_TW.js b/main/manager-web/src/i18n/zh_TW.js
+index c6ba8b1..24516fc 100644
+--- a/main/manager-web/src/i18n/zh_TW.js
++++ b/main/manager-web/src/i18n/zh_TW.js
+@@ -1149,6 +1149,10 @@ export default {
+   'ttsModel.preview': '試聽',
+   'ttsModel.enterMp3Url': '請輸入MP3地址',
+   'ttsModel.remark': '備註',
++  'ttsModel.voiceDescription': '聲音描述',
++  'ttsModel.voiceDescriptionPlaceholder': '例如：年輕女聲，語氣親切，語速稍快',
++  'ttsModel.mimoVoiceCodePlaceholder': '留空時依描述生成音色',
++  'ttsModel.mimoVoiceRequired': '請填寫音色名稱、語種，以及音色編碼或聲音描述',
+   'ttsModel.enterRemark': '這裡是備註',
+   'ttsModel.referenceAudioPath': '克隆音頻路徑',
+   'ttsModel.enterReferenceAudio': '這裡是克隆音頻路徑',

@@ -14,11 +14,12 @@ from core.utils.tts import create_instance
 
 
 class QwenSocket:
-    def __init__(self, on_audio=None):
+    def __init__(self, on_audio=None, session_overrides=None):
         self.events = asyncio.Queue()
         self.sent = []
         self.closed = False
         self.on_audio = on_audio
+        self.session_overrides = session_overrides or {}
 
     async def __aenter__(self):
         self.events.put_nowait({"type": "session.created"})
@@ -31,7 +32,8 @@ class QwenSocket:
         event = json.loads(raw)
         self.sent.append(event)
         if event["type"] == "session.update":
-            self.events.put_nowait({"type": "session.updated"})
+            session = dict(event["session"], **self.session_overrides)
+            self.events.put_nowait({"type": "session.updated", "session": session})
         elif event["type"] == "input_text_buffer.commit":
             rate = self.sent[0]["session"]["sample_rate"]
             pcm = b"\x10\x00" * (rate * 90 // 1000)
@@ -48,17 +50,24 @@ class QwenSocket:
         return json.dumps(event)
 
 
-def test_selected_voice_streams_through_device_tts_queue(monkeypatch):
+@pytest.mark.parametrize(("region", "workspace_id", "host"), [
+    ("cn-beijing", "", "dashscope.aliyuncs.com"),
+    ("ap-southeast-1", "test-space", "test-space.ap-southeast-1.maas.aliyuncs.com"),
+])
+def test_selected_voice_streams_through_device_tts_queue(monkeypatch, region, workspace_id, host):
     socket = QwenSocket()
     voice_id = "test-selected-voice"
 
     def connect(url, **options):
-        assert url == "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3-tts-flash-realtime"
+        assert url == f"wss://{host}/api-ws/v1/realtime?model=qwen3-tts-flash-realtime"
         assert options["additional_headers"]["Authorization"] == "Bearer test-key"
+        assert options["additional_headers"].get("X-DashScope-WorkSpace", "") == workspace_id
         return socket
 
     monkeypatch.setattr(qwen_tts.websockets, "connect", connect)
-    provider = create_instance("qwen_tts", {"api_key": "test-key", "private_voice": voice_id}, True)
+    provider = create_instance("qwen_tts", {
+        "api_key": "test-key", "private_voice": voice_id, "region": region, "workspace_id": workspace_id,
+    }, True)
     provider.conn = SimpleNamespace(
         sentence_id="turn", sample_rate=16000, stop_event=threading.Event(), client_abort=False,
     )
@@ -94,6 +103,27 @@ def test_selected_voice_streams_through_device_tts_queue(monkeypatch):
     assert all(item[3] == "turn" for item in packets)
 
 
+@pytest.mark.parametrize(("settings", "expected"), [
+    ({}, (50, 1.0, 1.0)),
+    ({"volume": "0", "speech_rate": "1.25", "pitch_rate": "0.8"}, (0, 1.25, 0.8)),
+    ({"volume": 65, "speech_rate": 0.9, "pitch_rate": 1.25}, (65, 0.9, 1.25)),
+    ({"volume": "101", "speech_rate": "nan", "pitch_rate": ""}, (50, 1.0, 1.0)),
+    ({
+        "volume": 85, "speech_rate": 1.5, "pitch_rate": 1.3,
+        "ttsVolume": 0, "ttsRate": -40, "ttsPitch": 100,
+    }, (50, 0.8, 2.0)),
+])
+def test_session_applies_model_audio_params_and_role_overrides(monkeypatch, settings, expected):
+    socket = QwenSocket()
+    monkeypatch.setattr(qwen_tts.websockets, "connect", lambda *_args, **_kwargs: socket)
+    provider = qwen_tts.TTSProvider({"api_key": "test-key", "private_voice": "Maia", **settings}, True)
+
+    assert asyncio.run(provider.text_to_speak("你好世界。", None))
+    session = socket.sent[0]["session"]
+    assert (session["volume"], session["speech_rate"], session["pitch_rate"]) == expected
+    assert isinstance(session["volume"], int)
+
+
 def test_abort_closes_stream_and_file_generation_still_works(monkeypatch, tmp_path):
     provider = qwen_tts.TTSProvider({"api_key": "test-key", "private_voice": "test-selected-voice"}, True)
     provider.conn = SimpleNamespace(
@@ -124,3 +154,19 @@ def test_missing_selected_voice_stops_before_connecting(monkeypatch):
 
     with pytest.raises(ValueError, match="音色管理"):
         asyncio.run(provider.text_to_speak("你好世界。", None))
+
+
+def test_rejected_voice_still_displays_reply(monkeypatch):
+    socket = QwenSocket(session_overrides={"voice": "different-fixture"})
+    monkeypatch.setattr(qwen_tts.websockets, "connect", lambda *_args, **_kwargs: socket)
+    provider = qwen_tts.TTSProvider({"api_key": "test-key", "private_voice": "fixture-selected"}, True)
+    provider.conn = SimpleNamespace(
+        sentence_id="turn", sample_rate=24000, stop_event=threading.Event(), client_abort=False,
+    )
+    provider.current_sentence_id = "turn"
+
+    provider.to_tts_stream("回复文字。")
+
+    assert [event["type"] for event in socket.sent] == ["session.update"]
+    assert socket.closed
+    assert list(provider.tts_audio_queue.queue) == [(SentenceType.FIRST, None, "回复文字。", "turn", None)]

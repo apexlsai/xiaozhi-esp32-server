@@ -869,6 +869,10 @@ curl --request GET \
 
 ### 多段表情与 MiMo 动态语气
 
+小米 MiMo 默认按句请求流式合成。服务端接收 24 kHz PCM16 音频块，按设备采样率转换后立即发出可播放的帧。开启音频文件保留时沿用模型配置中的文件格式。
+
+在智控台【模型配置 → 语音合成 → 小米 MiMo → 音色管理】点「新增」，填写音色名称与语种。填入 `Chloe` 或 `冰糖` 等官方音色编码时，声音描述用于调节预置音色的风格。编码留空并填写声音描述时，MiMo 使用 `mimo-v2.5-tts-voicedesign` 按描述生成音色。例如「年轻女声，亲切自然，语速稍快」。在角色配置中选择保存的音色后，让设备重连生效。[MiMo 音色与流式接口](https://mimo.mi.com/docs/zh-CN/quick-start/usage-guide/audio/speech-synthesis-v2.5)
+
 普通短回答仍只使用一个句首 Emoji；较长回答允许在新情绪句段开头使用最多三个白名单 Emoji。服务端会移除朗读文本中的 Emoji，并在对应音频分句开始前向设备发送表情消息。双流式或不支持情绪上下文的 TTS 保持原合成参数，表情消息采用兼容回退路径。
 
 MiMo 可把页面下发的基础风格与情绪描述组合为 user message，无需额外调用 LLM：
@@ -915,17 +919,20 @@ wss://<WorkspaceId>.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/inference
 
 若百炼返回 `task-failed`、1011 或连接关闭，服务端会使旧任务与连接失效，防止后续正文继续写入已关闭的连接。正文合成失败不自动重播已发送内容。此修改仅针对百炼任务生命周期，其他 TTS Provider 沿用各自接口。
 
-### Qwen3-TTS 实时语音合成
+### 百炼 CosyVoice 与 Qwen3-TTS
 
-在 `KSZ/` 目录更新服务端和智控台，智控台启动时添加语音合成模型。
+在 `KSZ/` 目录更新服务端和智控台，智控台启动时注册两个模型。各模型分别填写 API Key 后启用。
 
 ```bash
 docker compose up -d --build xiaozhi-esp32-server-web xiaozhi-esp32-server
 ```
 
-在智控台【模型配置】→【语音合成】编辑「Qwen3-TTS 实时」，填入百炼 API Key 后启用。默认地域是 `cn-beijing`，新加坡密钥填写 `ap-southeast-1`。需要指定业务空间时填写 Workspace ID。默认模型为 `qwen3-tts-flash-realtime`。[百炼 WebSocket 接入](https://help.aliyun.com/zh/model-studio/interactive-process-of-qwen-tts-realtime-synthesis)
+- 在【模型配置】→【语音合成】编辑「CosyVoice V3 Flash」，模型填 `cosyvoice-v3-flash`，WebSocket 地址填所在业务空间的 `/api-ws/v1/inference` 完整地址。`411` 可先核对音色是否属于所填模型，以及对应地域是否提供该音色。[CosyVoice 接入](https://help.aliyun.com/zh/model-studio/cosyvoice-websocket-api) [CosyVoice 音色](https://help.aliyun.com/zh/model-studio/cosyvoice-voice-list)
+- 编辑「Qwen3-TTS 实时」，模型填 `qwen3-tts-flash-realtime`。北京地域填 `cn-beijing`，新加坡填 `ap-southeast-1`。填写 Workspace ID 后使用该业务空间的 `/api-ws/v1/realtime` 地址。[Qwen-TTS 接入](https://help.aliyun.com/zh/model-studio/realtime-websocket-python-sdk-qwen-tts-realtime) [Qwen-TTS 音色](https://help.aliyun.com/zh/model-studio/qwen-tts-voice-list)
 
-在该模型的【音色管理】中新增音色，按百炼音色列表填写名称、音色代码和语种。随后在智能体的角色配置中选择模型和音色，保存后让设备重新连接。[百炼音色列表](https://help.aliyun.com/zh/model-studio/qwen-tts-voice-list)
+在 Qwen3-TTS 实时的模型配置中可设置默认音量（0–100，默认 50）、语速和音调（0.5–2.0，默认 1.0）。智能体在角色配置的【高级设置】中保存的调节值优先，滑块的 0% 对应百炼标准值。参数随设备重连生效。
+
+在所选模型的【音色管理】中填写音色名称、代码和语种。随后在智能体的角色配置中选择模型和该音色，保存后让设备重新连接。合成失败时，设备仍可显示回答文字，服务端日志会记录百炼返回的错误。
 
 ### 定向语音开发 WebSocket
 

@@ -3,6 +3,8 @@ FROM node:18 AS patched-source
 WORKDIR /src
 COPY main/xiaozhi-server .
 COPY KSZ/server/tts/qwen_tts.py ./core/providers/tts/qwen_tts.py
+COPY KSZ/patches/bailian-tts.patch /tmp/bailian-tts.patch
+RUN git apply --check /tmp/bailian-tts.patch && git apply /tmp/bailian-tts.patch
 COPY KSZ/patches/vision-language-timeout.patch /tmp/vision-language-timeout.patch
 RUN git apply --check /tmp/vision-language-timeout.patch \
     && git apply /tmp/vision-language-timeout.patch
@@ -75,6 +77,8 @@ COPY KSZ/patches/online-search-provider-server.patch /tmp/online-search-provider
 RUN git apply --check /tmp/online-search-provider-server.patch && git apply /tmp/online-search-provider-server.patch
 COPY KSZ/patches/profile-opening-server.patch /tmp/profile-opening-server.patch
 RUN git apply --check /tmp/profile-opening-server.patch && git apply /tmp/profile-opening-server.patch
+COPY KSZ/patches/mimo-streaming.patch /tmp/mimo-streaming.patch
+RUN git apply --check /tmp/mimo-streaming.patch && git apply /tmp/mimo-streaming.patch
 
 FROM ghcr.io/xinnan-tech/xiaozhi-esp32-server:server-base
 

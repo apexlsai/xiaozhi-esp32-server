@@ -29,6 +29,8 @@ COPY KSZ/patches/random-joke-management.patch /tmp/random-joke-management.patch
 RUN git apply --check /tmp/random-joke-management.patch && git apply /tmp/random-joke-management.patch
 COPY KSZ/patches/qwen-tts-management.patch /tmp/qwen-tts-management.patch
 RUN git apply --check /tmp/qwen-tts-management.patch && git apply /tmp/qwen-tts-management.patch
+COPY KSZ/patches/mimo-voice-management.patch /tmp/mimo-voice-management.patch
+RUN git apply --check /tmp/mimo-voice-management.patch && git apply /tmp/mimo-voice-management.patch
 
 FROM node:18 AS web-builder
 WORKDIR /app

@@ -1,0 +1,287 @@
+diff --git a/core/connection.py b/core/connection.py
+index ae113de..7007a12 100644
+--- a/core/connection.py
++++ b/core/connection.py
+@@ -1344,6 +1344,7 @@ class ConnectionHandler:
+         cleaned_parts = []
+         synchronized_emotion = (
+             getattr(self.tts, "interface_type", None) == TTSInterfaceType.NON_STREAM
++            or getattr(self.tts, "supports_emotion_style", False)
+         )
+         for event in parser.feed(text):
+             if event.context is not None:
+diff --git a/core/handle/helloHandle.py b/core/handle/helloHandle.py
+index 145b5d6..c817e1f 100644
+--- a/core/handle/helloHandle.py
++++ b/core/handle/helloHandle.py
+@@ -95,9 +95,7 @@ async def checkWakeupWords(conn: "ConnectionHandler", text):
+     await send_tts_message(conn, "start")
+ 
+     # 获取当前音色
+-    voice = getattr(conn.tts, "voice", "default")
+-    if not voice:
+-        voice = "default"
++    voice = getattr(conn.tts, "wakeup_voice", None) or getattr(conn.tts, "voice", None) or "default"
+ 
+     # 获取唤醒词回复配置
+     response = wakeup_words_config.get_wakeup_response(voice)
+@@ -151,7 +149,7 @@ async def wakeupWordsResponse(conn: "ConnectionHandler"):
+             return
+ 
+         # 获取当前音色
+-        voice = getattr(conn.tts, "voice", "default")
++        voice = getattr(conn.tts, "wakeup_voice", None) or getattr(conn.tts, "voice", None) or "default"
+ 
+         # 使用链接的sample_rate
+         wav_bytes = opus_datas_to_wav_bytes(tts_result, sample_rate=conn.sample_rate)
+diff --git a/core/providers/tts/mimo.py b/core/providers/tts/mimo.py
+index 2264f4d..4ac8efc 100644
+--- a/core/providers/tts/mimo.py
++++ b/core/providers/tts/mimo.py
+@@ -1,77 +1,200 @@
++import asyncio
+ import base64
++import hashlib
++import json
++from pathlib import Path
+ 
+-import requests
+-from core.utils.util import check_model_key
++import httpx
++from pydub.utils import audioop
++
++from config.logger import setup_logging
+ from core.providers.tts.base import TTSProviderBase
++from core.providers.tts.dto.dto import InterfaceType, SentenceType
++from core.utils.opus_encoder_utils import OpusEncoderUtils
++from core.utils.tts import MarkdownCleaner
+ from core.utils.tts_emotion import compose_style_prompt, normalize_emotion_styles
+-from config.logger import setup_logging
++from core.utils.util import check_model_key, pcm_to_data_stream
+ 
+ TAG = __name__
+ logger = setup_logging()
+ 
++PRESET_MODEL = "mimo-v2.5-tts"
++VOICE_DESIGN_MODEL = "mimo-v2.5-tts-voicedesign"
++PCM_SAMPLE_RATE = 24000
++
+ 
+ class TTSProvider(TTSProviderBase):
+     def __init__(self, config, delete_audio_file):
+         super().__init__(config, delete_audio_file)
++        if self.delete_audio_file:
++            self.interface_type = InterfaceType.SINGLE_STREAM
+         self.api_key = config.get("api_key")
+         self.api_url = config.get(
+             "api_url", "https://api.xiaomimimo.com/v1/chat/completions"
+         )
+-        self.model = config.get("model", "mimo-v2.5-tts")
+-        self.voice = config.get("voice", "mimo_default")
+-        self.audio_file_type = config.get("format", "wav")
+-        self.style = config.get("style", "")
++        self.model = (config.get("model") or PRESET_MODEL).strip()
++        voice = (config.get("private_voice", config.get("voice")) or "").strip()
++        description = (config.get("voice_description") or "").strip()
++        if self.model == PRESET_MODEL and description and not voice:
++            self.model = VOICE_DESIGN_MODEL
++        self.voice = voice or config.get("voice") or "mimo_default"
++        self.audio_file_type = config.get("format") or "wav"
++        self.style = description or (config.get("style") or "").strip()
+         self.emotion_style_enabled = str(
+             config.get("emotion_style_enabled", False)
+         ).lower() in ("true", "1", "yes")
+-        self.emotion_styles = normalize_emotion_styles(
+-            config.get("emotion_styles", {})
+-        )
++        self.emotion_styles = normalize_emotion_styles(config.get("emotion_styles", {}))
+         self.supports_emotion_style = self.emotion_style_enabled
+-        self.output_file = config.get("output_dir", "tmp/")
++        if description or self.model == VOICE_DESIGN_MODEL:
++            identity = json.dumps((self.model, self.voice, self.style))
++            self.wakeup_voice = f"mimo-{hashlib.sha256(identity.encode()).hexdigest()}"
+         model_key_msg = check_model_key("TTS", self.api_key)
+         if model_key_msg:
+             logger.bind(tag=TAG).error(model_key_msg)
+ 
+-    async def text_to_speak(self, text, output_file, emotion_context=None):
+-        headers = {
+-            "api-key": self.api_key,
+-            "Content-Type": "application/json",
+-        }
+-        messages = []
++    def _payload(self, text, emotion_context, *, stream):
++        if not self.api_key:
++            raise ValueError("MiMo TTS 需要配置 API Key")
++        if self.model == VOICE_DESIGN_MODEL and not self.style:
++            raise ValueError("MiMo 音色设计需要填写声音描述")
+         style_prompt = compose_style_prompt(
+-            self.style,
+-            emotion_context,
+-            self.emotion_style_enabled,
+-            self.emotion_styles,
++            self.style, emotion_context, self.emotion_style_enabled, self.emotion_styles
+         )
+-        if self.emotion_style_enabled and emotion_context is not None:
+-            logger.bind(tag=TAG).info(
+-                "[MIMO-TTS] "
+-                f"emoji={emotion_context.emoji} "
+-                f"profile={emotion_context.voice_profile} style={style_prompt!r}"
+-            )
++        messages = []
+         if style_prompt:
+             messages.append({"role": "user", "content": style_prompt})
+         messages.append({"role": "assistant", "content": text})
+-        data = {
+-            "model": self.model,
+-            "messages": messages,
+-            "audio": {
+-                "format": self.audio_file_type,
+-                "voice": self.voice,
+-            },
+-        }
+-        response = requests.post(self.api_url, json=data, headers=headers)
+-        if response.status_code == 200:
+-            audio_data = response.json()["choices"][0]["message"]["audio"]["data"]
+-            audio_bytes = base64.b64decode(audio_data)
+-            if output_file:
+-                with open(output_file, "wb") as audio_file:
+-                    audio_file.write(audio_bytes)
+-            else:
+-                return audio_bytes
++        audio = {"format": "pcm16" if stream else self.audio_file_type}
++        if self.model != VOICE_DESIGN_MODEL:
++            audio["voice"] = self.voice
++        return {"model": self.model, "messages": messages, "audio": audio, "stream": stream}
++
++    async def text_to_speak(self, text, output_file, emotion_context=None):
++        data = self._payload(text, emotion_context, stream=False)
++        async with httpx.AsyncClient(timeout=self.tts_timeout) as client:
++            response = await client.post(
++                self.api_url, json=data, headers={"api-key": self.api_key}
++            )
++            response.raise_for_status()
++        audio_data = response.json()["choices"][0]["message"]["audio"]["data"]
++        audio_bytes = base64.b64decode(audio_data, validate=True)
++        if output_file:
++            Path(output_file).write_bytes(audio_bytes)
+         else:
+-            raise Exception(
+-                f"MiMo TTS请求失败: {response.status_code} - {response.text}"
++            return audio_bytes
++
++    async def _stream_pcm(self, text, emotion_context, on_pcm):
++        data = self._payload(text, emotion_context, stream=True)
++        headers = {"api-key": self.api_key, "Accept": "text/event-stream"}
++        received = complete = False
++        remainder = b""
++        async with httpx.AsyncClient(timeout=self.tts_timeout) as client:
++            async with client.stream("POST", self.api_url, json=data, headers=headers) as response:
++                if response.is_error:
++                    raise RuntimeError(f"MiMo TTS 返回 HTTP {response.status_code}")
++                async for line in response.aiter_lines():
++                    if not line.startswith("data:"):
++                        continue
++                    payload = line[5:].strip()
++                    if payload == "[DONE]":
++                        complete = True
++                        break
++                    if not payload:
++                        continue
++                    event = json.loads(payload)
++                    if event.get("error"):
++                        raise RuntimeError("MiMo TTS 返回流式错误")
++                    choices = event.get("choices") or []
++                    if not choices:
++                        continue
++                    choice = choices[0]
++                    audio = (choice.get("delta") or {}).get("audio") or {}
++                    if encoded := audio.get("data"):
++                        pcm = remainder + base64.b64decode(encoded, validate=True)
++                        end = len(pcm) - len(pcm) % 2
++                        remainder = pcm[end:]
++                        if end:
++                            on_pcm(pcm[:end])
++                            received = True
++                    if reason := choice.get("finish_reason"):
++                        if reason != "stop":
++                            raise RuntimeError("MiMo TTS 提前终止合成")
++                        complete = True
++                        break
++        if not received or not complete or remainder:
++            raise RuntimeError("MiMo TTS 返回的 PCM 音频不完整")
++
++    def to_tts_stream(self, text, opus_handler=None, emotion_context=None):
++        if not self.delete_audio_file:
++            return super().to_tts_stream(text, opus_handler, emotion_context)
++
++        spoken_text = MarkdownCleaner.clean_markdown(text).strip()
++        if self._correct_words_pattern:
++            spoken_text = self._correct_words_pattern.sub(
++                lambda match: self.correct_words[match.group(0)], spoken_text
+             )
++        conn = self.conn
++        sentence_id = getattr(self, "current_sentence_id", conn.sentence_id)
++
++        def is_current():
++            return sentence_id == conn.sentence_id and not conn.client_abort and not conn.stop_event.is_set()
++
++        if not spoken_text or not is_current():
++            return
++
++        sample_rate = conn.sample_rate
++        is_opus = getattr(conn, "audio_format", "opus") != "pcm"
++        encoder = OpusEncoderUtils(sample_rate, channels=1, frame_size_ms=60) if is_opus else None
++        frame_bytes = sample_rate * 60 // 1000 * 2
++        pcm_buffer = bytearray()
++        rate_state = None
++        started = False
++
++        def send_subtitle():
++            self.tts_audio_queue.put((SentenceType.FIRST, None, text, sentence_id, emotion_context))
++
++        def send_frame(frame):
++            nonlocal started
++            if not is_current():
++                return
++            if not started:
++                send_subtitle()
++                started = True
++            (opus_handler or self.handle_opus)(frame)
++
++        def encode(pcm, *, final=False):
++            nonlocal rate_state
++            if not is_current():
++                return
++            if pcm and sample_rate != PCM_SAMPLE_RATE:
++                pcm, rate_state = audioop.ratecv(pcm, 2, 1, PCM_SAMPLE_RATE, sample_rate, rate_state)
++            if encoder:
++                encoder.encode_pcm_to_opus_stream(pcm, final, send_frame)
++            else:
++                pcm_buffer.extend(pcm)
++                end = len(pcm_buffer) if final else len(pcm_buffer) // frame_bytes * frame_bytes
++                pcm_to_data_stream(pcm_buffer[:end], False, send_frame, sample_rate)
++                del pcm_buffer[:end]
++
++        async def play():
++            task = asyncio.create_task(self._stream_pcm(spoken_text, emotion_context, encode))
++            try:
++                while is_current():
++                    done, _ = await asyncio.wait((task,), timeout=0.1)
++                    if done:
++                        task.result()
++                        encode(b"", final=True)
++                        return
++            finally:
++                task.cancel()
++                await asyncio.gather(task, return_exceptions=True)
++
++        try:
++            asyncio.run(play())
++        except Exception as exc:
++            logger.bind(tag=TAG).warning(f"MiMo TTS 流式合成失败: {type(exc).__name__}: {exc}")
++            if not started and is_current():
++                send_subtitle()
++        finally:
++            if encoder:
++                encoder.close()
