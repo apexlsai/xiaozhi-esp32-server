@@ -37,7 +37,7 @@ Agent 统一接管提示词与最近 20 轮历史的配置、接口、构建和�
 
 ## 首次构建并启动
 
-server、web、MySQL、Redis 和 MQTT 网关的镜像与容器名统一在 `KSZ/.env` 配置。镜像版本只修改 `XIAOZHI_IMAGE_TAG`；server、web、MQTT 会自动使用带服务后缀的独立镜像名，不能把不同构建的服务设置成同一个完整镜像引用。完整模板见 `.env.example`。首次部署复制模板，已有环境补充或修改对应变量；修改后重新执行 Compose 创建容器。
+在 `KSZ/.env` 中配置各服务的镜像与容器名。server、web 和 MQTT 网关分别通过 `XIAOZHI_SERVER_IMAGE`、`XIAOZHI_WEB_IMAGE` 和 `XIAOZHI_MQTT_GATEWAY_IMAGE` 填写完整镜像名，版本写在冒号后。首次部署可复制 `.env.example`，修改后重新执行 Compose 构建并创建容器。
 
 自定义容器名后，Compose 命令仍使用下方的服务名。延时诊断脚本通过 `--server-container`、`--mqtt-container` 指定对应容器名。
 
@@ -1056,7 +1056,7 @@ node mqtt/verify-ota.cjs http://<HOST_IP>:8002/xiaozhi/ota/ aa:bb:cc:dd:ee:ff
 ```bash
 docker run --rm --network none \
   --mount type=bind,source="$PWD/mqtt/tests",target=/app/tests,readonly \
-  --entrypoint node xiaozhi-esp32-server:${XIAOZHI_IMAGE_TAG:-ksz-dev}-mqtt \
+  --entrypoint node "$(docker compose --profile mqtt config --images xiaozhi-mqtt-gateway)" \
   --test tests/gateway.test.cjs
 ```
 
