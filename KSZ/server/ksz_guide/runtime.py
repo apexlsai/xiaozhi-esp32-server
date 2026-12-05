@@ -39,6 +39,8 @@ class DeviceState:
     last_seen: float = 0
     last_position_at: float = 0
     current: Beacon | None = None
+    fixed_beacon: Beacon | None = None
+    fixed_location_revision: int = 0
     baseline_mac: str | None = None
     baseline_beacon: Beacon | None = None
     confirmed_zone: tuple | None = None
@@ -90,6 +92,7 @@ class GuideRuntime:
         self.presence_sequence = 0
         self.dirty_reports = {}
         self.pending_registration = set()
+        self.pending_metadata = set()
         self.presence_task = None
         self.presence_lock = asyncio.Lock()
         self.presence_retry_at = 0
@@ -125,6 +128,7 @@ class GuideRuntime:
             if observed is not None:
                 state.last_seen = max(state.last_seen, self.clock() - max(0, self.wall_clock() - observed))
         self.pending_registration.update(touched)
+        self.pending_metadata.update(mac for mac in changed if self.presence.fields(mac)["online"])
         self._mark_reports(changed)
         if self.pending_registration or self.dirty_reports:
             self._schedule_presence()
@@ -142,6 +146,7 @@ class GuideRuntime:
         self.voice_connections[conn] = (entry, is_mqtt_bridge(conn))
         self.voice_by_device.setdefault(state.mac, set()).add(conn)
         self.pending_registration.add(state.mac)
+        self.pending_metadata.add(state.mac)
         self._mark_reports({state.mac})
         self._update_ws_presence(conn)
         self._schedule_presence()
@@ -198,6 +203,10 @@ class GuideRuntime:
                             if state and policy:
                                 async with state.lock:
                                     self._apply_policy(state, policy)
+                metadata = set(self.pending_metadata)
+                if metadata and getattr(self.client, "metadata_config", None):
+                    await self.client.sync_metadata(metadata)
+                self.pending_metadata.difference_update(metadata)
                 versions = dict(self.dirty_reports)
                 reports = [self.report(self.devices[mac]) for mac in versions if mac in self.devices]
                 if reports:
@@ -240,12 +249,30 @@ class GuideRuntime:
             "expires_at": min(policy.data["expires_at"], self.wall_clock() + max(0, policy.deadline - self.clock())),
         }
 
-    def _invalidate(self, state, *, reset_baseline=False):
+    def _release_unfinished_fixed(self, state, conn):
+        tour = getattr(conn, "ksz_fixed_tour", None)
+        if tour is None or tour.next_segment >= len(tour.guide["segments"]):
+            return
+        zone = tour.key[2]
+        state.location_announce_times.pop(zone, None)
+        if state.last_announced_zone == zone:
+            state.last_announced_zone = None
+
+    def _invalidate(self, state, *, reset_baseline=False, retain_fixed=False):
+        tour = getattr(state.owner, "ksz_fixed_tour", None)
+        fixed_task = tour.task if tour is not None else None
+        if not retain_fixed:
+            self._release_unfinished_fixed(state, state.owner)
+            state.fixed_beacon = None
+            state.fixed_location_revision += 1
+            if fixed_task is not None and not fixed_task.done():
+                fixed_task.cancel()
         state.current = None
         state.pending = None
         state.location_revision += 1
-        if state.announcement_task and not state.announcement_task.done():
-            state.announcement_task.cancel()
+        task = state.announcement_task
+        if task is not None and task is not fixed_task and not task.done():
+            task.cancel()
         if reset_baseline:
             state.baseline_mac = None
             state.baseline_beacon = None
@@ -256,10 +283,12 @@ class GuideRuntime:
 
     def _expire(self, state):
         now = self.clock()
-        if state.current is not None and (not state.policy or not state.policy.valid(now)
-                                          or now - state.last_position_at >= self.settings.position_ttl_ms / 1000):
+        if (state.current is not None or state.fixed_beacon is not None) and (not state.policy or not state.policy.valid(now)):
             self._announcement_status(state, "position_expired")
             self._invalidate(state)
+        elif state.current is not None and now - state.last_position_at >= self.settings.position_ttl_ms / 1000:
+            self._announcement_status(state, "position_expired")
+            self._invalidate(state, retain_fixed=True)
         if state.pending and now >= state.pending.deadline:
             state.pending = None
             self._announcement_status(state, "pending_expired")
@@ -378,7 +407,7 @@ class GuideRuntime:
                     elif action == "observation":
                         raise GuideError("beacon_required")
                     elif action == "lost":
-                        self._invalidate(state, reset_baseline=True)
+                        self._invalidate(state, reset_baseline=True, retain_fixed=True)
                     elif action == "ready":
                         self._ready(state, message, transport, udp_ready, conn)
                 state.rejection = None
@@ -447,6 +476,15 @@ class GuideRuntime:
             state.confirmed_zone = beacon.zone
         state.current = beacon
         state.last_position_at = self.clock()
+        fixed_beacon = None
+        if (beacon.guide_mode == "fixed" and self.settings.auto_announce_enabled
+                and policy.data.get("auto_announce") is True):
+            fixed_beacon = beacon
+        previous_fixed_zone = state.fixed_beacon.zone if state.fixed_beacon is not None else None
+        fixed_zone = fixed_beacon.zone if fixed_beacon is not None else None
+        if fixed_zone != previous_fixed_zone:
+            state.fixed_location_revision += 1
+        state.fixed_beacon = fixed_beacon
         if state.owner is not None:
             state.owner.beacon_location = beacon
         if state.baseline_mac != beacon.mac:
@@ -455,7 +493,10 @@ class GuideRuntime:
             if state.pending:
                 state.pending.location_revision = state.location_revision
         state.baseline_beacon = beacon
-        if state.confirmed_zone != beacon.zone:
+        if beacon.guide_mode == "off":
+            state.pending = None
+            self._announcement_status(state, "place_guide_disabled")
+        elif state.confirmed_zone != beacon.zone:
             self._announcement_status(state, "first_beacon_disabled")
         elif state.last_announced_zone == beacon.zone:
             state.pending = None
@@ -475,24 +516,26 @@ class GuideRuntime:
 
     async def _interrupt_announcement(self, state):
         owner = state.owner
-        task = state.announcement_task
-        task_active = task is not None and not task.done()
+        tour = getattr(owner, "ksz_fixed_tour", None)
+        tasks = {task for task in (state.announcement_task, tour.task if tour is not None else None)
+                 if task is not None and not task.done()}
         sentence_active = (
             owner is not None
             and state.announcement_sentence_id is not None
             and getattr(owner, "sentence_id", None) == state.announcement_sentence_id
             and getattr(owner, "client_is_speaking", False)
         )
-        if owner is None or not (task_active or sentence_active):
+        if owner is None or not (tasks or sentence_active):
             return False
         from core.handle.abortHandle import handleAbortMessage
         await handleAbortMessage(owner)
         owner.sentence_id = uuid4().hex
         state.announcement_sentence_id = None
-        if task_active:
+        for task in tasks:
             task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-            if state.announcement_task is task:
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+            if state.announcement_task in tasks:
                 state.announcement_task = None
         return True
 
@@ -562,6 +605,8 @@ class GuideRuntime:
             else:
                 attempt = state.owner_attempt + 1
             old = state.owner
+            if old is not None and old is not conn:
+                self._release_unfinished_fixed(state, old)
             state.owner = conn
             state.owner_attempt = attempt
             state.owner_ready = not has_metadata and state.compatibility == "legacy"
@@ -582,6 +627,9 @@ class GuideRuntime:
         except GuideError:
             return
         if state and state.owner is conn:
+            self._release_unfinished_fixed(state, conn)
+            if state.announcement_task and not state.announcement_task.done():
+                state.announcement_task.cancel()
             state.owner = None
             state.owner_ready = False
             state.pending = None
@@ -618,6 +666,15 @@ class GuideRuntime:
             return None
         return state.current
 
+    def fixed_location(self, state):
+        beacon = state.fixed_beacon
+        policy = state.policy
+        if (beacon is not None and policy and policy.valid(self.clock())
+                and self.settings.auto_announce_enabled and policy.data.get("auto_announce") is True
+                and policy.allows(beacon)):
+            return beacon
+        return None
+
     def context(self, device_mac):
         try:
             state = self.devices.get(mac_address(device_mac))
@@ -626,6 +683,8 @@ class GuideRuntime:
         if state is None or not state.policy or not state.policy.valid(self.clock()):
             return {}
         result = {}
+        if mode := state.policy.data.get("mode"):
+            result["device_mode"] = mode
         venue = state.policy.data.get("venue_context")
         if venue:
             result.update(venue_id=venue["id"], venue_context=dict(venue),
@@ -634,6 +693,8 @@ class GuideRuntime:
         if beacon is not None:
             result.update(last_beacon_id=beacon.beacon_id, venue_id=beacon.venue_id,
                           beacon_mac=beacon.mac, guide_policy_revision=state.policy.revision)
+            if beacon.museum_code:
+                result["beacon_museum_code"] = beacon.museum_code
         return result
 
     def activity(self, conn, message):
@@ -659,6 +720,10 @@ class GuideRuntime:
         owner = state.owner
         now = self.clock()
         if not pending or not state.current or not state.policy:
+            return
+        if state.current.guide_mode == "off":
+            state.pending = None
+            self._announcement_status(state, "place_guide_disabled")
             return
         if not owner or not state.owner_ready:
             self._announcement_status(state, "session_not_ready")
@@ -688,8 +753,10 @@ class GuideRuntime:
                 return
         if self.settings.interrupt_on_beacon_change:
             await self._interrupt_announcement(state)
+        tour = getattr(owner, "ksz_fixed_tour", None)
         if (getattr(owner, "client_is_speaking", False)
-                or (state.announcement_task is not None and not state.announcement_task.done())):
+                or (state.announcement_task is not None and not state.announcement_task.done())
+                or (tour is not None and tour.task is not None and not tour.task.done())):
             self._announcement_status(state, "playback_active")
             return
         state.pending = None
@@ -722,6 +789,27 @@ class GuideRuntime:
         await asyncio.sleep(0)
 
     async def _announce(self, conn, beacon):
+        if beacon.guide_mode == "off":
+            return False
+        if beacon.guide_mode == "fixed":
+            from .fixed import play_fixed
+            try:
+                return await play_fixed(self, conn, beacon)
+            except Exception as error:
+                state = self.devices.get(mac_address(conn.device_id))
+                if state:
+                    state.rejection = str(error) if isinstance(error, GuideError) else "fixed_playback_failed"
+                log.warning("Fixed guide unavailable: reason=%s museum=%s place=%s rag_fallback=%s",
+                            state.rejection if state else type(error).__name__, beacon.museum_code,
+                            beacon.place_id, beacon.fixed_rag_fallback)
+                if not beacon.fixed_rag_fallback or conn.client_abort:
+                    return False
+                current = self.location(conn.device_id)
+                if current is None or current.zone != beacon.zone or current.guide_mode != "fixed":
+                    return False
+        return await self._announce_rag(conn, beacon)
+
+    async def _announce_rag(self, conn, beacon):
         from core.handle.sendAudioHandle import send_tts_message
         from core.utils.output_counter import check_device_output_limit
 
@@ -845,6 +933,10 @@ class GuideRuntime:
             self.next_connection_snapshot = self.clock() + 10
         self._mark_reports(self.presence.sweep())
         states = list(self.devices.values())
+        if refresh and getattr(self.client, "metadata_config", None):
+            active = [state.mac for state in states if self.presence.fields(state.mac)["online"]
+                      or any(connection_is_open(conn) for conn in self.voice_by_device.get(state.mac, ()))]
+            await self.client.sync_metadata(active)
         if refresh and self.guide_enabled:
             macs = [state.mac for state in states if self.clock() - state.last_seen < 60 or state.owner is not None]
             try:

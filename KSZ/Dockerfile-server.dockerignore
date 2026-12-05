@@ -10,6 +10,8 @@
 !KSZ/server/
 !KSZ/server/ksz_guide/
 !KSZ/server/ksz_guide/**
+!KSZ/server/tts/
+!KSZ/server/tts/qwen_tts.py
 **/.git
 **/__pycache__
 **/*.pyc

@@ -4,7 +4,7 @@
 services:
   xiaozhi-mqtt-gateway:
     profiles: [mqtt]
-    image: ${XIAOZHI_MQTT_GATEWAY_IMAGE:-xiaozhi-esp32-server:mqtt_local}
+    image: ${XIAOZHI_MQTT_GATEWAY_IMAGE:-xiaozhi-esp32-server:${XIAOZHI_IMAGE_TAG:-ksz-dev}-mqtt}
     container_name: ${XIAOZHI_MQTT_GATEWAY_CONTAINER_NAME:-ksz-xiaozhi-mqtt-gateway-1}
     build:
       context: ./mqtt
@@ -29,7 +29,7 @@ services:
       KSZ_GUIDE_CONTROL_TOKEN: ${KSZ_GUIDE_CONTROL_TOKEN:-}
 
   xiaozhi-esp32-server:
-    image: ${XIAOZHI_SERVER_IMAGE:-xiaozhi-esp32-server:server_local}
+    image: ${XIAOZHI_SERVER_IMAGE:-xiaozhi-esp32-server:${XIAOZHI_IMAGE_TAG:-ksz-dev}-server}
     build:
       context: ..
       dockerfile: KSZ/Dockerfile-server
@@ -51,6 +51,7 @@ services:
       - KSZ_VISION_CONTEXT_TTL_SECONDS=${KSZ_VISION_CONTEXT_TTL_SECONDS:-180}
       - KSZ_GUIDE_ENABLED=${KSZ_GUIDE_ENABLED:-0}
       - KSZ_GUIDE_PRESENCE_ENABLED=${KSZ_GUIDE_PRESENCE_ENABLED:-0}
+      - KSZ_DEVICE_ENVIRONMENT=${KSZ_DEVICE_ENVIRONMENT:-}
       - KSZ_GUIDE_AUTO_ANNOUNCE_ENABLED=${KSZ_GUIDE_AUTO_ANNOUNCE_ENABLED:-1}
       - KSZ_GUIDE_ANNOUNCE_ON_FIRST_BEACON=${KSZ_GUIDE_ANNOUNCE_ON_FIRST_BEACON:-1}
       - KSZ_GUIDE_INTERRUPT_ON_BEACON_CHANGE=${KSZ_GUIDE_INTERRUPT_ON_BEACON_CHANGE:-1}
@@ -61,6 +62,15 @@ services:
       - KSZ_GUIDE_USER_QUIET_MS=${KSZ_GUIDE_USER_QUIET_MS:-15000}
       - KSZ_MANAGEMENT_API_URL=${KSZ_MANAGEMENT_API_URL:-http://127.0.0.1:14000/api/v1/integration}
       - KSZ_MANAGEMENT_API_TOKEN=${KSZ_MANAGEMENT_API_TOKEN:-}
+      - KSZ_RAG_API_URL=${KSZ_RAG_API_URL:-}
+      - KSZ_RAG_API_KEY=${KSZ_RAG_API_KEY:-}
+      - KSZ_INTENT_EMBEDDING_ENABLED=${KSZ_INTENT_EMBEDDING_ENABLED:-1}
+      - KSZ_INTENT_EMBEDDING_BASE_URL=${KSZ_INTENT_EMBEDDING_BASE_URL:-}
+      - KSZ_INTENT_EMBEDDING_API_KEY=${KSZ_INTENT_EMBEDDING_API_KEY:-}
+      - KSZ_INTENT_EMBEDDING_MODEL=${KSZ_INTENT_EMBEDDING_MODEL:-qwen3.7-text-embedding-flash}
+      - KSZ_INTENT_EMBEDDING_DIMENSIONS=${KSZ_INTENT_EMBEDDING_DIMENSIONS:-1024}
+      - KSZ_INTENT_EMBEDDING_THRESHOLD=${KSZ_INTENT_EMBEDDING_THRESHOLD:-0.72}
+      - KSZ_INTENT_EMBEDDING_MARGIN=${KSZ_INTENT_EMBEDDING_MARGIN:-0.04}
       - KSZ_GUIDE_CONTROL_TOKEN=${KSZ_GUIDE_CONTROL_TOKEN:-}
     volumes:
       - ${DATA_DIR:-./data}:/opt/xiaozhi-esp32-server/data
@@ -68,7 +78,7 @@ services:
       # 启用本地 FunASR 时，再恢复 model.pt 文件挂载。
 
   xiaozhi-esp32-server-web:
-    image: ${XIAOZHI_WEB_IMAGE:-xiaozhi-esp32-server:web_local}
+    image: ${XIAOZHI_WEB_IMAGE:-xiaozhi-esp32-server:${XIAOZHI_IMAGE_TAG:-ksz-dev}-web}
     build:
       context: ..
       dockerfile: KSZ/Dockerfile-web

@@ -29,6 +29,16 @@ docker compose --env-file .env --profile mqtt up -d --build xiaozhi-esp32-server
 
 更新源码后必须重新构建 server 和 MQTT 网关镜像；单独 `restart` 不会更新代码或容器环境变量。management 修改环境变量后也需要通过其 Compose 重新创建 API 容器。
 
+## 设备版本与环境
+
+启用导览或在线状态同步时必须设置 `KSZ_DEVICE_ENVIRONMENT`：普通实例使用 `museum`，展厅实例使用 `showroom`。该标识由服务端配置，不读取设备自报值或推断固件版本后缀。管理端先执行最新数据库迁移，再升级本实例的 manager-api 和 Python server，并重新创建 server 容器使环境变量生效。
+
+新增 `POST /xiaozhi/config/device-metadata` 批量读取接口，沿用 `/config/**` 的 `server.secret` 鉴权；请求为 `{"deviceIds":["AA:BB:CC:DD:EE:FF"]}`，每批1～100台。响应 `data` 仅包含 `device_mac`、`model`、`firmware_version`，来源为 OTA 已保存的设备记录，未知设备不返回，不暴露用户或智能体配置。
+
+设备认证连接后同步实际版本，在线设备每30秒重新读取并同步，包括 MQTT 待机。该更新独立于首次注册缓存，无需固件新增报文；短暂失败保留管理端已知版本，之后自动重试，空值不清除已知版本。
+
+管理端首次收到有效环境后固定设备归属。不同环境或缺失环境的元数据和运行态写入会在 `conflicts` 中逐设备返回原因并写入日志，保留原信息，同批其他设备继续处理。需要切换时，在管理页“设备管理”点击“迁移环境”，填写原因并确认，同时配置目标环境固件；保留资产、场馆与用途配置，新环境重新上报版本和运行态。此校验保护管理数据，接入仍沿用固件现有分流。
+
 ## 信标讲解规则
 
 扫描、上报/保活和讲解规则统一在 management 管理页“信标配置”，与其持久化目录中的 `config.toml` 双向同步。小智复用 `KSZ_MANAGEMENT_API_URL` 和服务令牌读取 `GET /beacon-config`，每 5 秒按版本热更新；管理端读取失败或返回无效数据时保留本进程最近有效配置，不延长设备授权租期。配置变化后立即批量刷新在线设备策略，设备下次上报时取得新版并重新确认；设备扫描/保活频率须由支持这些字段的固件实际应用。
@@ -60,6 +70,14 @@ docker compose --env-file .env --profile mqtt up -d --build xiaozhi-esp32-server
 同位置成员共享讲解防重和默认60秒重复讲解间隔。持续同位置成员切换不重复讲解；其他位置已启动讲解后才允许返回重新触发，仍受冷却限制。不同位置即使属于同一区域也独立识别。固件继续负责稳定1秒和同信标1分钟冷却，无需改报文或上报连续 scan。原 `KSZ_GUIDE_PLACE_CONFIRMATION_WINDOW_MS` 已移除，旧环境文件中遗留的该变量不再生效。
 
 `KSZ_GUIDE_ANNOUNCE_ON_FIRST_BEACON` 对所有位置生效：默认首次有效信标触发，设为 `0` 时首次只建立基准，后续有效信标变化才触发。语音重连、设备重新启动或策略刷新不会清除当前服务进程内最近播报的位置记录，因此不会仅因重新建立基准就重复讲解；服务重启后内存记录重建。修改环境变量后需重新创建 server 容器。
+
+### Embedding 意图识别
+
+Embedding 是设备意图识别的首层入口。`KSZ_INTENT_EMBEDDING_ENABLED` 默认开启，使用 `KSZ_INTENT_EMBEDDING_BASE_URL` 对用户文字分类，命中后直接路由天气、联网搜索、元宝搜索和拍照，工具结果再交给主 LLM 生成。未命中或服务不可用时才回退普通生成。
+
+明确说“搜索”时，小智并行执行已启用的元宝和网页搜索。电影、音乐推荐、附近餐饮和新闻等外部信息由网页搜索查询；点歌使用本地音乐插件。附近查询使用设备已核实的城市。工具按实际执行显示 `% yuanbao_search`、`% web_search` 等标记，馆藏检索显示 `% RAG`。外部工具的结果通过 `role=tool` 交给 Agent，回复依据本轮查到的内容。
+
+Agent 不再按“查一下”“调大”等关键词强制选择或追加工具。搜索工具由 Embedding 或客户端已经选中的工具决定，因此“查一下天气”只执行天气工具，不会同时追加两个搜索工具。`KSZ_INTENT_EMBEDDING_MODEL`、`KSZ_INTENT_EMBEDDING_DIMENSIONS`、`KSZ_INTENT_EMBEDDING_THRESHOLD` 和 `KSZ_INTENT_EMBEDDING_MARGIN` 分别控制模型、维度、最低相似度和第一二名分差。
 
 RSSI 门槛、扫描窗口、稳定判定、蓝牙发射功率及固件自身冷却仍由 management 下发策略和固件实现控制；以上服务端变量不会改变旧固件的扫描或上报行为。
 

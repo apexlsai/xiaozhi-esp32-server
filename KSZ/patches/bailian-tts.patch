@@ -1,0 +1,299 @@
+--- a/core/providers/tts/alibl_stream.py
++++ b/core/providers/tts/alibl_stream.py
+@@ -13,6 +13,7 @@
+ from websockets.protocol import State
+ from config.logger import setup_logging
+ from core.utils.tts import MarkdownCleaner
++from core.utils.opus_encoder_utils import OpusEncoderUtils
+ from core.utils.alibl_endpoint import build_ws_connect_options, resolve_ws_url
+ from core.utils.alibl_event import extract_sentence_start_text
+ from core.providers.tts.base import TTSProviderBase
+@@ -75,14 +76,11 @@
+         self._feedback_active = False
+         self.current_sentence_id = None
+
+-        # 模型和音色配置
+-        self.model = config.get("model", "cosyvoice-v2")
+-        self.voice = config.get("voice", "longxiaochun_v2")  # 默认音色
+-        if config.get("private_voice"):
+-            self.voice = config.get("private_voice")
+-
+-        # 音频参数配置
+-        self.format = config.get("format", "pcm")
++        self.model = (config.get("model") or "cosyvoice-v2").strip()
++        if not self.model.startswith(("cosyvoice-", "qwen-audio-")):
++            raise ValueError("百炼流式 TTS 需要使用 CosyVoice 或 Qwen-Audio-TTS 模型")
++        self._selected_voice = (config.get("private_voice") or "").strip()
++        self._local_voice = (config.get("voice") or "").strip()
+
+         volume = config.get("volume", "50")
+         self.volume = int(volume) if volume else 50
+@@ -101,6 +99,33 @@
+             # "user-agent": "your_platform_info", // 可选
+             # "X-DashScope-WorkSpace": workspace, // 可选，阿里云百炼业务空间ID
+             "X-DashScope-DataInspection": "enable",
++        }
++
++    @property
++    def voice(self):
++        if getattr(self.conn, "read_config_from_api", False):
++            return self._selected_voice
++        return self._selected_voice or self._local_voice
++
++    def _run_task_payload(self):
++        voice = self.voice
++        if not voice:
++            raise ValueError("请在音色管理添加当前模型的音色，并在智能体角色配置中选择")
++        return {
++            "task_group": "audio",
++            "task": "tts",
++            "function": "SpeechSynthesizer",
++            "model": self.model,
++            "parameters": {
++                "text_type": "PlainText",
++                "voice": voice,
++                "format": "pcm",
++                "sample_rate": self.conn.sample_rate,
++                "volume": self.volume,
++                "rate": self.rate,
++                "pitch": self.pitch,
++            },
++            "input": {},
+         }
+
+     async def _ensure_connection(self):
+@@ -286,6 +311,7 @@
+         self.opus_encoder.reset_state()
+
+     async def _begin_task(self):
++        payload = self._run_task_payload()
+         sentence_id = self.current_sentence_id
+         ws = await self._ensure_connection()
+         if not self._sentence_is_current(sentence_id):
+@@ -294,26 +320,7 @@
+         self._active_task = task
+         self.activate_session = True
+         self.opus_encoder.reset_state()
+-        await self._send_task(
+-            task,
+-            "run-task",
+-            {
+-                "task_group": "audio",
+-                "task": "tts",
+-                "function": "SpeechSynthesizer",
+-                "model": self.model,
+-                "parameters": {
+-                    "text_type": "PlainText",
+-                    "voice": self.voice,
+-                    "format": self.format,
+-                    "sample_rate": self.conn.sample_rate,
+-                    "volume": self.volume,
+-                    "rate": self.rate,
+-                    "pitch": self.pitch,
+-                },
+-                "input": {},
+-            },
+-        )
++        await self._send_task(task, "run-task", payload)
+         try:
+             await asyncio.wait_for(task.started.wait(), self.tts_timeout)
+             if task.error:
+@@ -376,12 +383,19 @@
+         try:
+             if self._sentence_is_current(session_id):
+                 await self._finish_task()
++        except Exception:
++            self._turn_failed = True
++            raise
+         finally:
+             self._turn_finished = True
+             self.reset_stream_state()
++            if self._sentence_is_current(session_id):
++                if self._turn_failed:
++                    text = MarkdownCleaner.clean_markdown(self.get_tts_text(session_id) or "")
++                    if text.strip():
++                        self.tts_audio_queue.put((SentenceType.FIRST, [], text, session_id))
++                self._process_before_stop_play_files()
+             self.clear_tts_text(session_id)
+-            if self._sentence_is_current(session_id):
+-                self._process_before_stop_play_files()
+
+     def _invalidate_connection(self, ws, error):
+         if ws is None:
+@@ -480,7 +494,7 @@
+                         f"{header.get('error_code', 'unknown')} - "
+                         f"{header.get('error_message', '未知错误')}"
+                     )
+-                    logger.bind(tag=TAG).error(f"TTS任务失败: {error}")
++                    logger.bind(tag=TAG).error(f"TTS任务失败 model={self.model}: {error}")
+                     self._invalidate_connection(ws, error)
+                     break
+                 elif event == "task-finished":
+@@ -534,16 +548,14 @@
+     def to_tts(self, text: str) -> list:
+         """非流式生成音频数据，用于生成音频及测试场景"""
+         try:
+-            # 创建事件循环
+-            loop = asyncio.new_event_loop()
+-            asyncio.set_event_loop(loop)
++            payload = self._run_task_payload()
+
+             # 生成会话ID
+             session_id = uuid.uuid4().hex
+             # 存储音频数据
+             audio_data = []
+
+-            async def _generate_audio():
++            async def _generate_audio(encoder):
+                 ws = await websockets.connect(
+                     self.ws_url,
+                     additional_headers=self.header,
+@@ -562,29 +574,14 @@
+                             "task_id": session_id,
+                             "streaming": "duplex",
+                         },
+-                        "payload": {
+-                            "task_group": "audio",
+-                            "task": "tts",
+-                            "function": "SpeechSynthesizer",
+-                            "model": self.model,
+-                            "parameters": {
+-                                "text_type": "PlainText",
+-                                "voice": self.voice,
+-                                "format": self.format,
+-                                "sample_rate": self.conn.sample_rate,
+-                                "volume": self.volume,
+-                                "rate": self.rate,
+-                                "pitch": self.pitch,
+-                            },
+-                            "input": {}
+-                        },
++                        "payload": payload,
+                     }
+                     await ws.send(json.dumps(run_task_message))
+
+                     # 等待任务启动
+                     task_started = False
+                     while not task_started:
+-                        msg = await ws.recv()
++                        msg = await asyncio.wait_for(ws.recv(), self.tts_timeout)
+                         if isinstance(msg, str):
+                             data = json.loads(msg)
+                             header = data.get("header", {})
+@@ -629,9 +626,9 @@
+                     # 接收音频数据
+                     task_finished = False
+                     while not task_finished:
+-                        msg = await ws.recv()
++                        msg = await asyncio.wait_for(ws.recv(), self.tts_timeout)
+                         if isinstance(msg, (bytes, bytearray)):
+-                            self.opus_encoder.encode_pcm_to_opus_stream(
++                            encoder.encode_pcm_to_opus_stream(
+                                 msg,
+                                 end_of_stream=False,
+                                 callback=lambda opus: audio_data.append(opus)
+@@ -640,6 +637,7 @@
+                             data = json.loads(msg)
+                             header = data.get("header", {})
+                             if header.get("event") == "task-finished":
++                                encoder.encode_pcm_to_opus_stream(b"", True, audio_data.append)
+                                 task_finished = True
+                                 logger.bind(tag=TAG).debug("TTS任务完成")
+                             elif header.get("event") == "task-failed":
+@@ -656,9 +654,11 @@
+                     except:
+                         pass
+
+-            # 运行异步任务
+-            loop.run_until_complete(_generate_audio())
+-            loop.close()
++            encoder = OpusEncoderUtils(self.conn.sample_rate, 1, 60)
++            try:
++                asyncio.run(_generate_audio(encoder))
++            finally:
++                encoder.close()
+
+             return audio_data
+
+--- a/tests/test_alibl_task_lifecycle.py
++++ b/tests/test_alibl_task_lifecycle.py
+@@ -10,9 +10,11 @@
+
+ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
++from opuslib_next import Decoder
+ from websockets.protocol import State
+
+ from core.providers.tts.alibl_stream import TTSProvider
++from core.utils.opus_encoder_utils import OpusEncoderUtils
+ from core.providers.tts.dto.dto import ContentType, SentenceType, TTSMessageDTO
+
+
+@@ -86,7 +88,9 @@
+
+ class AliBLTaskLifecycleTests(unittest.IsolatedAsyncioTestCase):
+     async def asyncSetUp(self):
+-        self.provider = TTSProvider({"api_key": "test-only", "tts_timeout": 0.2}, True)
++        self.provider = TTSProvider(
++            {"api_key": "test-only", "private_voice": "fixture-selected", "tts_timeout": 0.2}, True,
++        )
+         self.provider.conn = SimpleNamespace(
+             sentence_id="turn-1", sample_rate=24000,
+             client_abort=False, stop_event=threading.Event(),
+@@ -208,6 +212,56 @@
+         ])
+         self.assertNotEqual(ws.sent[0]["header"]["task_id"], ws.sent[3]["header"]["task_id"])
+         self.assertEqual(self.output(), [(SentenceType.LAST, [], None, "turn-1")])
++
++    async def test_cosyvoice_subtitle_precedes_pcm_encoded_for_device(self):
++        encoder = OpusEncoderUtils(24000, 1, 60)
++        self.addCleanup(encoder.close)
++        self.provider.opus_encoder = encoder
++        self.provider.model = "cosyvoice-v3-flash"
++        await self.message(SentenceType.FIRST)
++        task = await self.provider._begin_task()
++        task.ws.incoming.put_nowait(json.dumps({
++            "header": {"event": "result-generated", "task_id": task.task_id},
++            "payload": {"output": {"type": "sentence-begin", "original_text": "测试回复。"}},
++        }))
++        task.ws.incoming.put_nowait(b"\x10\x00" * 1800)
++
++        await self.message(SentenceType.LAST)
++
++        output = self.output()
++        self.assertEqual([item[0] for item in output], [
++            SentenceType.FIRST, SentenceType.MIDDLE, SentenceType.MIDDLE, SentenceType.LAST,
++        ])
++        self.assertEqual(output[0][2], "测试回复。")
++        decoder = Decoder(24000, 1)
++        for item in output[1:3]:
++            self.assertEqual(len(decoder.decode(item[1], 1440)), 2880)
++
++    async def test_vendor_failure_keeps_reply_subtitle(self):
++        await self.message(SentenceType.FIRST)
++        task = await self.provider._begin_task()
++        params = task.ws.sent[0]["payload"]["parameters"]
++        self.assertEqual(params["voice"], self.provider.voice)
++        self.assertEqual(params["format"], "pcm")
++        self.assertEqual(params["sample_rate"], 24000)
++
++        self.provider.store_tts_text("turn-1", "完整回复。")
++        task.ws.event("task-failed", task.task_id, error_code="InvalidParameter",
++                      error_message="speech synthesis failed")
++        await task.finished.wait()
++        await self.message(SentenceType.LAST)
++        self.assertEqual(self.output(), [
++            (SentenceType.FIRST, [], "完整回复。", "turn-1"),
++            (SentenceType.LAST, [], None, "turn-1"),
++        ])
++
++    async def test_managed_call_requires_an_explicit_voice_selection(self):
++        provider = TTSProvider({"api_key": "fixture-key", "voice": "fixture-local"}, True)
++        provider.conn = self.provider.conn
++        provider.conn.read_config_from_api = True
++        with self.assertRaisesRegex(ValueError, "音色管理"):
++            await provider._begin_task()
++        self.connect_mock.assert_not_called()
+
+     async def test_late_task_failure_does_not_fail_next_complete_sentence(self):
+         await self.message(SentenceType.FIRST)

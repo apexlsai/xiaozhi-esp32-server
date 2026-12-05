@@ -1,0 +1,11 @@
+--- a/core/connection.py
++++ b/core/connection.py
+@@ -1031,6 +1031,8 @@
+             self.logger.bind(tag=TAG).info(
+                 f"加载设备扩展属性: {self.device_attributes}"
+             )
++            if guide:
++                guide.observe_opening_profile(self)
+ 
+         # 注入替换词到 TTS 模块配置
+         if private_config.get("correct_words", None) is not None:

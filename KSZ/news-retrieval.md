@@ -2,7 +2,7 @@
 
 ## 行为与配置
 
-新闻播报使用 `get_news_from_newsnow(source, detail, lang)`；娱乐圈等话题新闻、具体事件或人物的最新进展使用 `web_search(query)`。不新增搜索供应商或依赖。
+新闻播报使用 `get_news_from_newsnow(source, detail, lang)`；娱乐圈等话题新闻、具体事件或人物的最新进展使用已启用的联网搜索工具。模型根据问题在 `web_search(query)` 与 `yuanbao_search(query)` 中选择；多个工具都适合且没有来源偏好时允许并行调用并综合结果。服务端沿用现有 HTTP 客户端，不新增 Python 依赖。
 
 | 请求 | 行为 |
 | --- | --- |
@@ -11,7 +11,7 @@
 | 指定类别 | `source` 传类别，例如 `国际`；直接请求对应 RSS，不请求默认 NewsNow 来源 |
 | 类别或来源未配置 | 明确反馈，不改播其他新闻 |
 | 追问详情 | 同一工具设置 `detail=true`，使用本连接最近成功新闻的原链接 |
-| 具体事件最新进展 | 使用 `web_search`，保留话题与时间范围 |
+| 具体事件最新进展 | 使用已启用的 `web_search` 或 `yuanbao_search`，保留话题与时间范围 |
 
 RSS 使用已有 `plugins.get_news_from_chinanews` 配置。`society_rss_url`、`world_rss_url`、`finance_rss_url` 分别提供社会、国际、财经类别；仅向模型声明非空且已配置的类别。默认备用源使用 `default_rss_url`，缺省为中新网社会 RSS。智控台模式需在该智能体的插件配置中提供这些字段，本地默认配置不会自动补入智能体私有配置。
 
@@ -21,11 +21,13 @@ RSS 使用已有 `plugins.get_news_from_chinanews` 配置。`society_rss_url`、
 
 新闻上下文保留实际来源、链接和可用发布时间，缺失发布时间明确标记未知。秘塔搜索结果保留检索问题、来源链接、日期及摘要，供模型核对事件与时间。事实边界提示禁止凭标题扩写、把无日期新闻称为今日新闻，或用相似活动推断目标事件的事实。
 
-## Agent 路由配套
+## Agent 路由
 
-真实验收发现，当前普通环境的 Agent 会根据关键词预先决定是否保留工具。“百度热搜”及未包含“新闻”字样的具体事件查询可能在到达模型前被移除工具，单改工具描述无法解决。
+Embedding 负责设备侧首层意图分类。命中天气、联网搜索、元宝搜索或拍照后，小智只执行分类结果对应的工具，再把结果交给 Agent 生成回答。Agent 保留场馆 RAG、直接回答、工具调用协议和 `role=tool` 续答。
 
-`patches/agent-news-routing.patch` 增加热搜意图与联网查询意图，并以实际提供的 `web_search` 函数名判定可用性，避免仅在其他工具描述中提及 `web_search` 就误判其存在。沿用场馆、产品知识的优先级。话题误填来源而返回“未配置新闻来源或类别”时，仅保留 `web_search` 供续调；未启用搜索、禁用或强制选择工具、明确指定来源，以及已知来源或 RSS 类别未配置时不启用此分支。实际搜索结果续答仍禁用工具。
+Agent 不再根据“查一下”“搜索”“最新”等关键词强制选择工具，也不自动把 `web_search` 和 `yuanbao_search` 追加到同一请求。模型明确返回的工具调用会原样执行，工具结果轮不会再次发起工具调用。这样“查一下天气”只调用 `get_weather`。
+
+如果 Embedding 服务不可用，设备回退普通模型生成。此时模型仍可根据请求中实际提供的工具自行选择，Agent 不代替模型猜测意图。
 
 小智构建继续使用唯一 Compose 入口：
 
@@ -42,6 +44,19 @@ docker build -f KSZ/Dockerfile-agent \
 ```
 
 构建阶段执行 `git apply --check`，基础版本不兼容时构建失败，不直接覆盖运行服务。Agent 仍由其所属项目现有的部署入口管理。此问题需要同时更新小智和 Agent；回退时分别恢复各自原镜像。
+
+已内置搜索路由的新 Agent 使用现有镜像作为基础，并跳过旧兼容补丁：
+
+```bash
+docker build -f KSZ/Dockerfile-agent \
+  --build-arg AGENT_IMAGE=ghcr.io/apexlsai/museum_guide_agent:dev \
+  --build-arg APPLY_AGENT_COMPAT_PATCHES=0 \
+  -t museum-guide-agent:v0.2.0dev20261120 .
+```
+
+馆内检索使用当前请求的 `venue_context.code`（接管模式取 `ksz_prompt_context.state.venue_context.code`），传入 RAG API 的 `museum_id`。内部场馆 ID 不作为检索代号，也不修改全局 `RAG_MUSEUM_ID`。没有绑定场馆的旧客户端沿用原配置；已携带场馆绑定但缺少有效 code 时显式失败，避免误查默认馆。知识查询、藏品列表、普通问答和视觉追问使用同一参数传递链。
+
+小智需要补发搜索时，首轮模型草稿暂不送 TTS 或写入对话历史，两路搜索结果返回后仅播报最终答案。问候等不需搜索的回答继续流式播报。
 
 ## 回归与真实验收
 

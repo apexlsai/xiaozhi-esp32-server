@@ -14,6 +14,10 @@ const functionDialogSource = await readFile(
   new URL('../src/components/FunctionDialog.vue', import.meta.url),
   'utf8',
 );
+const roleConfigSource = await readFile(
+  new URL('../src/views/roleConfig.vue', import.meta.url),
+  'utf8',
+);
 
 test('address-book permission state consistently uses the target device MAC', () => {
   assert.match(
@@ -77,4 +81,26 @@ test('function dialog footer stays above the expanding MCP tools section', () =>
   assert.ok(mcpLayer, 'MCP section should define its stacking layer');
   assert.ok(footerLayer, 'drawer footer should define its stacking layer');
   assert.ok(Number(footerLayer[1]) > Number(mcpLayer[1]));
+});
+
+test('numeric plugin fields keep edits through two-way binding', () => {
+  assert.match(
+    functionDialogSource,
+    /v-else-if="field\.type === 'number'"\s+v-model="currentFunction\.params\[field\.key\]"/,
+  );
+  assert.doesNotMatch(
+    functionDialogSource,
+    /v-else-if="field\.type === 'number'"\s+:value=/,
+  );
+});
+
+test('plugin parameter defaults survive partial saved configurations', () => {
+  assert.match(
+    roleConfigSource,
+    /const merge = \(value\) => \(\{\s*\.\.\.defaults,\s*\.\.\.\(value && typeof value === 'object'/s,
+  );
+  assert.match(
+    functionDialogSource,
+    /this\.allFunctions\[idx\]\.params = \{\s*\.\.\.this\.allFunctions\[idx\]\.params,\s*\.\.\.\(saved\.params \|\| \{\}\)/s,
+  );
 });

@@ -1,0 +1,196 @@
+import asyncio
+import json
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from core.handle import intentHandler
+from core.handle.receiveAudioHandle import startToChat
+from core.providers.tools.device_mcp.mcp_handler import MCPClient, handle_mcp_message
+from core.providers.tools.unified_tool_handler import UnifiedToolHandler
+from ksz_guide import integration
+from ksz_guide.device_volume import device_control_hint, device_volume_hint, infer_volume_command, volume_command
+from ksz_guide.intent_embedding import EmbeddingIntentClassifier, normalize_intent_text
+from test_guide_announcement import assistant_text, conn as chat_conn
+
+
+@pytest.mark.parametrize("text", [
+    "不要提高音量", "不要把音量调到最大", "搜索音量调节教程", "音量越大越好吗",
+    "把亮度调到最高", "大一点", "你好",
+])
+def test_volume_command_leaves_other_utterances_to_normal_routing(text):
+    assert volume_command(text) is None
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("，现在音量是多少？", "现在音量是多少"),
+    ("  音量调到 50% 。 ", "音量调到50%"),
+    ("搜索一下，APEC 的最新消息？", "搜索一下APEC的最新消息"),
+])
+def test_intent_normalization_only_removes_edge_noise(text, expected):
+    assert normalize_intent_text(text) == expected
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("，现在音量是多少？", {}),
+    ("再音量是多少？", {}),
+    ("调到50%。", {"volume": 50}),
+    ("音量调到最大，调到100%。", {"volume": 100}),
+    ("声音太小了", {"delta": 10}),
+    ("声音有点小", {"delta": 10}),
+    ("音量有点大", {"delta": -10}),
+])
+def test_volume_parser_normalizes_asr_variants(text, expected):
+    assert infer_volume_command(text) == expected
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("调到50%", True),
+    ("调到最大", True),
+    ("音量怎么调", True),
+    ("质量提高10%", False),
+    ("不要把音量调到最大", False),
+    ("搜索音量调节教程", False),
+    ("调高亮度", False),
+])
+def test_volume_hint_does_not_capture_unrelated_requests(text, expected):
+    assert device_volume_hint(text) is expected
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("音量怎么调", True),
+    ("屏幕亮度调到30%", True),
+    ("搜索音量调节教程", False),
+    ("介绍一下音量", False),
+    ("这个设备有什么功能", False),
+])
+def test_device_control_hint_only_catches_control_requests(text, expected):
+    assert device_control_hint(text) is expected
+
+
+@pytest.mark.asyncio
+async def test_device_embedding_requires_volume_domain(monkeypatch):
+    classifier = EmbeddingIntentClassifier({"base_url": "https://embedding.test"})
+    monkeypatch.setattr(classifier, "_device_references_ready", AsyncMock(return_value={
+        "volume": [[1.0, 0.0]], "other": [[0.0, 1.0]],
+    }))
+    monkeypatch.setattr(classifier, "_embed", AsyncMock(return_value=[[1.0, 0.0]]))
+
+    assert await classifier.classify_device_volume("调到50%") == {"volume": 50}
+
+
+@pytest.mark.asyncio
+async def test_device_hint_falls_back_without_global_search(monkeypatch):
+    classifier = SimpleNamespace(
+        configured=True,
+        classify_device_volume=AsyncMock(return_value=None),
+        classify=AsyncMock(side_effect=AssertionError("volume must not reach search classifier")),
+    )
+    monkeypatch.setattr(integration, "_embedding_classifier", lambda conn: classifier)
+    monkeypatch.setattr(integration, "runtime_for", lambda conn: None)
+    conn = SimpleNamespace(
+        device_id="device-a", logger=Mock(), device_attributes={"language": "zh-CN"},
+        func_handler=SimpleNamespace(get_functions=lambda: []),
+    )
+
+    result = json.loads(await integration.classify_embedding_intent(conn, "音量怎么调"))
+
+    assert result["function_call"] == {"name": "device_retry", "arguments": {}}
+
+
+@pytest.mark.asyncio
+async def test_device_retry_does_not_call_llm(chat_conn, monkeypatch):
+    send_stt = AsyncMock()
+    speak = Mock()
+    monkeypatch.setattr(intentHandler, "send_stt_message", send_stt)
+    monkeypatch.setattr(intentHandler, "speak_txt", speak)
+
+    handled = await intentHandler.process_intent_result(
+        chat_conn,
+        json.dumps({"function_call": {"name": "device_retry", "arguments": {}}}),
+        "音量怎么调",
+    )
+
+    assert handled is True
+    send_stt.assert_awaited_once_with(chat_conn, "音量怎么调")
+    speak.assert_called_once()
+    chat_conn.llm.response.assert_not_called()
+    chat_conn.llm.response_with_functions.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text,expected_volume,reply", [
+    ("这个设备的音量是多少？", None, "当前音量是百分之95。"),
+    ("现在的音量是多少？", None, "当前音量是百分之95。"),
+    ("提高音量。", 100, "音量已调到百分之100。"),
+    ("把声音调小一点。", 85, "音量已调到百分之85。"),
+    ("调低音量1点。", 94, "音量已调到百分之94。"),
+    ("你好，把音量调到百分之五十。", 50, "音量已调到百分之50。"),
+    ("音量调到最大。", 100, "音量已调到百分之100。"),
+    ("音量调到最小。", 0, "音量已调到百分之0。"),
+    ("调到最大", 100, "音量已调到百分之100。"),
+    ("调到最小", 0, "音量已调到百分之0。"),
+    ("音量调到最大，调到100%。", 100, "音量已调到百分之100。"),
+    ("音量调到静音。", 0, "音量已调到百分之0。"),
+    ("音量调到65。", 65, "暂时无法确认设备音量，请再试一次。"),
+    ("把音量调到110。", None, "音量范围是 0 到 100。"),
+])
+async def test_voice_volume_uses_device_mcp(chat_conn, monkeypatch, text, expected_volume, reply):
+    monkeypatch.setattr(integration, "_embedding_classifier", Mock(side_effect=AssertionError("volume reached embedding")))
+    monkeypatch.setattr(intentHandler, "enqueue_tool_report", Mock())
+    monkeypatch.setattr(intentHandler, "send_stt_message", AsyncMock())
+    chat_conn.config = {
+        "enable_wakeup_words_response_cache": False, "tool_call_timeout": 1,
+        "Intent": {"embedding": {"functions": []}}, "selected_module": {"Intent": "embedding"},
+    }
+    chat_conn.cmd_exit = []
+    chat_conn.loop = asyncio.get_running_loop()
+    chat_conn.intent_type = "embedding"
+    chat_conn.need_bind = False
+    chat_conn.max_output_size = 0
+    chat_conn.client_is_speaking = False
+    chat_conn.features["mcp"] = True
+    chat_conn.tts.tts_one_sentence = Mock()
+    chat_conn.mcp_client = MCPClient()
+    await chat_conn.mcp_client.set_ready(True)
+    setter = "self.audio_speaker.set_volume"
+    status = "self.get_device_status"
+    for tool in (status, setter):
+        await chat_conn.mcp_client.add_tool({"name": tool, "description": "", "inputSchema": {}})
+    chat_conn.func_handler = UnifiedToolHandler(chat_conn)
+    requests = []
+
+    async def send(message):
+        message = json.loads(message)
+        if message["type"] != "mcp":
+            return
+        payload = message["payload"]
+        assert payload["method"] == "tools/call"
+        params = payload["params"]
+        requests.append((params["name"], params["arguments"]))
+        if params["name"] == status:
+            result = {"audio_speaker": {"volume": 95}}
+        else:
+            result = params["arguments"]["volume"] != 65
+        await handle_mcp_message(chat_conn, chat_conn.mcp_client, {
+            "id": payload["id"],
+            "result": {"content": [{"type": "text", "text": json.dumps(result)}]},
+        })
+
+    chat_conn.websocket = SimpleNamespace(send=send)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        chat_conn.executor = executor
+        await startToChat(chat_conn, text)
+        await asyncio.wrap_future(executor.submit(lambda: None))
+
+    expected_requests = []
+    if volume_command(text).get("volume") is None:
+        expected_requests.append((status, {}))
+    if expected_volume is not None:
+        expected_requests.append((setter, {"volume": expected_volume}))
+    assert requests == expected_requests
+    assert assistant_text(chat_conn) == [reply]
+    chat_conn.llm.response.assert_not_called()
+    chat_conn.llm.response_with_functions.assert_not_called()

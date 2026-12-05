@@ -14,6 +14,23 @@ RUN git apply --check /tmp/bound-agent-language.patch && git apply /tmp/bound-ag
 COPY KSZ/patches/ota-auto-bind.patch /tmp/ota-auto-bind.patch
 RUN git apply --check /tmp/ota-auto-bind.patch && git apply /tmp/ota-auto-bind.patch
 COPY KSZ/manager-api/src ./main/manager-api/src
+COPY KSZ/patches/management-navigation.patch /tmp/management-navigation.patch
+RUN git apply --check /tmp/management-navigation.patch && git apply /tmp/management-navigation.patch
+COPY KSZ/patches/yuanbao-search-management.patch /tmp/yuanbao-search-management.patch
+RUN git apply --check /tmp/yuanbao-search-management.patch && git apply /tmp/yuanbao-search-management.patch
+COPY KSZ/patches/agent-context-turns-management.patch /tmp/agent-context-turns-management.patch
+RUN git apply --check /tmp/agent-context-turns-management.patch && git apply /tmp/agent-context-turns-management.patch
+
+COPY KSZ/patches/apexls-profile-management.patch /tmp/apexls-profile-management.patch
+RUN git apply --ignore-space-change --check /tmp/apexls-profile-management.patch && git apply --ignore-space-change /tmp/apexls-profile-management.patch
+COPY KSZ/patches/online-search-provider-management.patch /tmp/online-search-provider-management.patch
+RUN git apply --check /tmp/online-search-provider-management.patch && git apply /tmp/online-search-provider-management.patch
+COPY KSZ/patches/random-joke-management.patch /tmp/random-joke-management.patch
+RUN git apply --check /tmp/random-joke-management.patch && git apply /tmp/random-joke-management.patch
+COPY KSZ/patches/qwen-tts-management.patch /tmp/qwen-tts-management.patch
+RUN git apply --check /tmp/qwen-tts-management.patch && git apply /tmp/qwen-tts-management.patch
+COPY KSZ/patches/mimo-voice-management.patch /tmp/mimo-voice-management.patch
+RUN git apply --check /tmp/mimo-voice-management.patch && git apply /tmp/mimo-voice-management.patch
 
 FROM node:18 AS web-builder
 WORKDIR /app

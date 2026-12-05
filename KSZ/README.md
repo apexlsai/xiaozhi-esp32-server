@@ -16,7 +16,9 @@
 
 信标扫描、上报/保活和自动讲解参数统一在管理后端“信标配置”维护，与持久化的 `config.toml` 双向同步；小智每 5 秒通过现有鉴权接口热加载。`KSZ/.env` 的讲解参数仅作启动回退，变量及默认值见[信标讲解规则](guide-management.md#信标讲解规则)。统一由一枚有效信标触发；同位置默认共享60秒冷却、两次讲解默认间隔15秒。设备扫描与上报参数须由固件应用策略，旧固件可能需要升级。首次接入本功能需构建并重新创建 server 容器，之后调整上述配置无需重启。
 
-信标播报采用固定位置开场加模型正文，中文默认“您现在位于{location}。”；四语模板同样放在 `KSZ/.env`。专用 `guide-announcement.patch` 将开场接入同一轮 TTS，并过滤模型正文开头的问候、自我介绍和重复位置，普通聊天不受影响。
+场馆可在管理中心统一选择 RAG、固定音频或关闭讲解，场馆内所有位置继承；固定音频的配置、打断续讲和历史记录见[固定讲解播放](fixed-guides.md)。RAG 播报采用固定位置开场加模型正文，中文默认“您现在位于{location}。”；四语模板同样放在 `KSZ/.env`。专用 `guide-announcement.patch` 将开场接入同一轮 TTS，并过滤模型正文开头的问候、自我介绍和重复位置，普通聊天不受影响。
+
+Embedding 意图识别见[场馆与设备联动](guide-management.md#embedding-意图识别)，默认由后端先分类天气、联网搜索、元宝搜索和拍照，主 LLM 只负责生成最终回答；未命中时才回退普通生成。
 
 自动讲解从固定开场起增量保存到当前会话历史，追问可引用已生成内容；打断、位置切换或过期后仍保留此前有效讲解。记录不代表用户已经听完，当前会话历史不提供跨连接恢复。
 
@@ -35,7 +37,7 @@ Agent 统一接管提示词与最近 20 轮历史的配置、接口、构建和�
 
 ## 首次构建并启动
 
-server、web、MySQL、Redis 和 MQTT 网关的镜像与容器名统一在 `KSZ/.env` 配置，完整模板见 `.env.example` 中的 `XIAOZHI_*_IMAGE` 和 `XIAOZHI_*_CONTAINER_NAME`。首次部署复制模板，已有环境补充或修改对应变量；修改后重新执行 Compose 创建容器。
+server、web、MySQL、Redis 和 MQTT 网关的镜像与容器名统一在 `KSZ/.env` 配置。镜像版本只修改 `XIAOZHI_IMAGE_TAG`；server、web、MQTT 会自动使用带服务后缀的独立镜像名，不能把不同构建的服务设置成同一个完整镜像引用。完整模板见 `.env.example`。首次部署复制模板，已有环境补充或修改对应变量；修改后重新执行 Compose 创建容器。
 
 自定义容器名后，Compose 命令仍使用下方的服务名。延时诊断脚本通过 `--server-container`、`--mqtt-container` 指定对应容器名。
 
@@ -569,6 +571,8 @@ Python 服务端每次连接时读取管理端位置，完成首次读取后每�
 
 设备连接时并行读取 management 场馆策略与基站定位，在 `hello` 完成前等待首次结果；基站读取最多等待10秒，失败后继续普通对话并在后台重试。绑定场馆名称、简介、业务编号与基站返回的地址、WGS84 坐标、覆盖半径、定位时间和有效期同时进入 Agent 的系统消息，普通问答无需等待信标。普通位置问答按接口地址回答到行政区、街道及附近道路，不主动播报定位来源、坐标和覆盖半径；用户追问详情时再提供。拍照请求复用当前连接的有效位置；每轮重新检查场馆授权和位置有效期。场馆绑定说明服务归属，具体楼层和展区仍以有效信标为准。
 
+馆内 RAG 检索使用设备当前绑定的 `venue_context.code` 作为 `museum_id`，不能使用内部场馆 ID 或固定的旧默认代号。KSZ Agent 镜像按请求传递该 code，构建方法与 Agent 兼容参数见[新闻与联网检索](news-retrieval.md#agent-路由)。
+
 同样鉴权的 `POST /xiaozhi/config/device-location/settings` 可保存单设备配置：
 
 ```json
@@ -580,6 +584,8 @@ Python 服务端每次连接时读取管理端位置，完成首次读取后每�
 当前按已确认的中国移动/联通 MCC/MNC 映射适配探数 `mnc=0/1`，注册状态仅接受 `stat=1/5` 且 `valid=1`；中国电信、其他国家或不支持的制式走配置兜底，不把 LTE MNC 误作电信 SID。`mcc/mnc` 保留原始字符串，API 参数按接口定义转换。返回坐标为 WGS84，`radius` 是基站覆盖半径，不能作为设备精确道路、楼层或房间定位；室内信标定位继续独立使用。移动设备应在小区变化时重新上报，避免持续使用开机位置。
 
 ### 记忆模式选择
+
+智控台在智能体「记忆模式」旁提供「会话上下文轮数」，可填写 1–50 轮。每轮从用户提问开始，包含该轮回复和工具消息，当前提问计入轮数。留空沿用所选模型的原有行为，Agent 接管模式默认 20 轮。设备重连后应用配置。
 
 本场景下设备端为公用硬件，用户选定智能体（语言）后通常会持续使用同一智能体完成一次完整服务，服务结束后再由后端归档对话记录。因此推荐以下配置：
 
@@ -606,9 +612,9 @@ POST /xiaozhi/agent/chat-history/report
 
 - `0`：不上报
 - `1`：上报文本
-- `2`：上报文本 + 音频 WAV
+- 旧配置 `2` 按 `1` 处理。KSZ 聊天记录仅保存文字。
 
-该配置通过智控台或数据库 `ai_agent_template.chat_history_conf` 维护。
+该配置在智控台「聊天上报」中按智能体设置。
 
 #### 完整对话 JSON 归档到 PostgreSQL
 
@@ -863,6 +869,12 @@ curl --request GET \
 
 ### 多段表情与 MiMo 动态语气
 
+小米 MiMo 默认按句请求流式合成。服务端接收 24 kHz PCM16 音频块，按设备采样率转换后立即发出可播放的帧。开启音频文件保留时沿用模型配置中的文件格式。
+
+智能体高级设置中的音量滑块同样适用于 MiMo。服务端按 0% 为原始音量、-100% 为静音、+100% 为 2 倍增益处理已收到的 PCM 分块，增益在流式发送前完成，不等待整段音频。
+
+在智控台【模型配置 → 语音合成 → 小米 MiMo → 音色管理】点「新增」，填写音色名称与语种。填入 `Chloe` 或 `冰糖` 等官方音色编码时，声音描述用于调节预置音色的风格。编码留空并填写声音描述时，MiMo 使用 `mimo-v2.5-tts-voicedesign` 按描述生成音色。例如「年轻女声，亲切自然，语速稍快」。在角色配置中选择保存的音色后，让设备重连生效。[MiMo 音色与流式接口](https://mimo.mi.com/docs/zh-CN/quick-start/usage-guide/audio/speech-synthesis-v2.5)
+
 普通短回答仍只使用一个句首 Emoji；较长回答允许在新情绪句段开头使用最多三个白名单 Emoji。服务端会移除朗读文本中的 Emoji，并在对应音频分句开始前向设备发送表情消息。双流式或不支持情绪上下文的 TTS 保持原合成参数，表情消息采用兼容回退路径。
 
 MiMo 可把页面下发的基础风格与情绪描述组合为 user message，无需额外调用 LLM：
@@ -908,6 +920,21 @@ wss://<WorkspaceId>.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/inference
 流式视觉正文也按完整句子分别结束百炼任务，句间等待与等待 MCP 回执时不保留活动合成任务；只有整轮 `LAST` 才触发设备停止。普通聊天的增量文本仍使用原连续合成路径。
 
 若百炼返回 `task-failed`、1011 或连接关闭，服务端会使旧任务与连接失效，防止后续正文继续写入已关闭的连接。正文合成失败不自动重播已发送内容。此修改仅针对百炼任务生命周期，其他 TTS Provider 沿用各自接口。
+
+### 百炼 CosyVoice 与 Qwen3-TTS
+
+在 `KSZ/` 目录更新服务端和智控台，智控台启动时注册两个模型。各模型分别填写 API Key 后启用。
+
+```bash
+docker compose up -d --build xiaozhi-esp32-server-web xiaozhi-esp32-server
+```
+
+- 在【模型配置】→【语音合成】编辑「CosyVoice V3 Flash」，模型填 `cosyvoice-v3-flash`，WebSocket 地址填所在业务空间的 `/api-ws/v1/inference` 完整地址。`411` 可先核对音色是否属于所填模型，以及对应地域是否提供该音色。[CosyVoice 接入](https://help.aliyun.com/zh/model-studio/cosyvoice-websocket-api) [CosyVoice 音色](https://help.aliyun.com/zh/model-studio/cosyvoice-voice-list)
+- 编辑「Qwen3-TTS 实时」，模型填 `qwen3-tts-flash-realtime`。北京地域填 `cn-beijing`，新加坡填 `ap-southeast-1`。填写 Workspace ID 后使用该业务空间的 `/api-ws/v1/realtime` 地址。[Qwen-TTS 接入](https://help.aliyun.com/zh/model-studio/realtime-websocket-python-sdk-qwen-tts-realtime) [Qwen-TTS 音色](https://help.aliyun.com/zh/model-studio/qwen-tts-voice-list)
+
+在 Qwen3-TTS 实时的模型配置中可设置默认音量（0–100，默认 50）、语速和音调（0.5–2.0，默认 1.0）。智能体在角色配置的【高级设置】中保存的调节值优先，滑块的 0% 对应百炼标准值。参数随设备重连生效。
+
+在所选模型的【音色管理】中填写音色名称、代码和语种。随后在智能体的角色配置中选择模型和该音色，保存后让设备重新连接。合成失败时，设备仍可显示回答文字，服务端日志会记录百炼返回的错误。
 
 ### 定向语音开发 WebSocket
 
@@ -1029,7 +1056,7 @@ node mqtt/verify-ota.cjs http://<HOST_IP>:8002/xiaozhi/ota/ aa:bb:cc:dd:ee:ff
 ```bash
 docker run --rm --network none \
   --mount type=bind,source="$PWD/mqtt/tests",target=/app/tests,readonly \
-  --entrypoint node xiaozhi-esp32-server:mqtt_local \
+  --entrypoint node xiaozhi-esp32-server:${XIAOZHI_IMAGE_TAG:-ksz-dev}-mqtt \
   --test tests/gateway.test.cjs
 ```
 
@@ -1103,6 +1130,8 @@ KSZ 服务镜像构建时应用 `patches/vision-language-timeout.patch`。拍照
 
 ### 新闻与联网检索
 
-新闻播报默认先访问配置主源，失败才切换 RSS；用户指定来源或类别时严格遵守，不混入其他新闻。娱乐圈等话题新闻及具体事件的最新进展使用联网搜索，工具描述兼容旧模板配置并按连接隔离。Agent 需配套新闻路由补丁，保留热搜、事件查询的工具入口，并允许话题误入新闻工具后续调搜索。小智与实际使用的 Agent 实例均需更新；配置、两端构建与验收结果见[新闻与联网检索](news-retrieval.md)。
+新闻播报默认先访问配置主源，失败才切换 RSS；用户指定来源或类别时严格遵守，不混入其他新闻。娱乐圈等话题新闻及具体事件的最新进展使用联网搜索，工具描述兼容旧模板配置并按连接隔离。Embedding 负责首层意图分类，Agent 只保留工具协议和工具结果续答，不再按关键词强制追加搜索。小智与实际使用的 Agent 实例均需更新；配置、两端构建与验收结果见[新闻与联网检索](news-retrieval.md)。
+
+智控台的“编辑功能”中新增“元宝搜索”插件，使用腾讯云元宝搜索 `SearchPro` 的 TC3 签名接口。勾选插件后填写 `Secret ID` 和 `Secret Key`，临时凭证可填写 `Token`；`返回数量` 默认 5，接口不需要 Region。配置保存后重新建立设备连接即可生效。密钥只填写在管理端插件配置中，不写入 KSZ 源码。
 
 韩语可使用独立的 `ASR_Qwen3Flash_Korean`（“Qwen3Flash韩语专用”）配置：复制现有千问 API 地址、密钥和模型参数，在配置 JSON 中增加 `"language": "ko"`，再让儿童、青年、专家三个韩语智能体选择该语音识别模型。`qwen3-asr-flash` 会将其发送为 `parameters.asr_options.language: ko`；Fun-ASR-Flash 对应 `parameters.language_hints: [ko]`。当前表单未展示独立语言字段，需要在模型配置 JSON 中维护。指定语种适合固定韩语输入，混合语言输入应使用自动识别配置。

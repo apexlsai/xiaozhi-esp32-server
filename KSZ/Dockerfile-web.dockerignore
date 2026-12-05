@@ -6,6 +6,14 @@
 !KSZ/patches/cell-location-api.patch
 !KSZ/patches/bound-agent-language.patch
 !KSZ/patches/ota-auto-bind.patch
+!KSZ/patches/management-navigation.patch
+!KSZ/patches/yuanbao-search-management.patch
+!KSZ/patches/agent-context-turns-management.patch
+!KSZ/patches/apexls-profile-management.patch
+!KSZ/patches/online-search-provider-management.patch
+!KSZ/patches/random-joke-management.patch
+!KSZ/patches/qwen-tts-management.patch
+!KSZ/patches/mimo-voice-management.patch
 !KSZ/manager-api/
 !KSZ/manager-api/**
 !main/

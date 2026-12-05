@@ -5,9 +5,12 @@ import logging
 import os
 import functools
 import threading
+import re
 from urllib.parse import urlparse
 
 from aiohttp import web
+from plugins_func.register import Action, ActionResponse
+from core.utils.dialogue import Message
 
 from .client import ManagementClient
 from .announcement import (
@@ -21,16 +24,28 @@ from .feedback import (
     finish_camera_feedback,
 )
 from .models import GuideError, mac_address
+from .device_volume import (
+    DEVICE_RETRY_TOOL, DEVICE_VOLUME_TOOL, device_control_hint, device_retry_message,
+    device_volume_hint, execute_volume_command, infer_volume_command, volume_command,
+)
 from .idle_greeting import (
     cancel_idle_greeting, close_idle_greeting, greeting_session,
     handle_idle_greeting, interrupt_idle_greeting,
 )
-from .prompt import prepare_system_prompt, prompt_template_path, response_language, venue_prompt
-from .prompt_owner import agent_owned, internal_turn, request_messages, trim_connection
-from .role_patch import handle_profile_change, handle_role_rebind, on_hello as role_on_hello
+from .prompt import (
+    LANGUAGE_NAMES, configured_identity, prepare_system_prompt, prompt_template_path,
+    response_language, venue_prompt,
+)
+from .prompt_owner import agent_owned, configured_context_turns, internal_turn, request_messages, trim_connection
+from .role_patch import handle_profile_change, handle_role_rebind, observe_opening_profile, on_hello as role_on_hello
 from .runtime import GuideRuntime
+from .search_followup import edition_search_intent
 from .settings import GuideSettings
 from .vision import vision_message, vision_read_timeout
+from .intent_embedding import (
+    ONLINE_SEARCH_INTENTS, ONLINE_SEARCH_TOOLS, EmbeddingIntentClassifier, explicit_tool_name,
+    external_museum_query, is_greeting, normalize_intent_text, select_search_tool,
+)
 from .visual_context import (
     begin_visual_request, close_visual_context, finish_visual_request,
     ensure_visual_request, prepare_visual_request, visual_chat_context,
@@ -38,8 +53,8 @@ from .visual_context import (
 )
 from .tts import tts_complete_sentence
 from .thinking import (
-    close_thinking, finish_thinking, finish_thinking_later, send_response_emotion,
-    start_thinking, thinking_scope,
+    close_thinking, finish_thinking, finish_thinking_later, prepare_sentence_emotion,
+    send_response_emotion, start_thinking, thinking_scope,
 )
 from .geographic_location import (
     apply_location, close_location, location_context, location_description, location_value,
@@ -53,6 +68,227 @@ from .playback import (
 
 log = logging.getLogger(__name__)
 chat_lock = threading.Lock()
+_INTERNAL_BEACON_TEXT = re.compile(r"^NFC_[A-Za-z0-9_-]{4,}$")
+
+
+def is_internal_beacon_text(text):
+    return bool(_INTERNAL_BEACON_TEXT.fullmatch((text or "").strip()))
+
+
+def embedding_intent_enabled(conn):
+    config = getattr(conn, "config", {}) or {}
+    intent_section = config.get("Intent", {})
+    intent_config = intent_section.get("embedding", {}) if isinstance(intent_section, dict) else {}
+    if not isinstance(intent_config, dict):
+        intent_config = {}
+    explicit = os.environ.get("KSZ_INTENT_EMBEDDING_ENABLED", "")
+    if explicit:
+        return explicit.lower() in {"1", "true", "yes", "on"}
+    return intent_config.get("enabled") is True or bool(
+        intent_config.get("base_url")
+        or os.environ.get("KSZ_INTENT_EMBEDDING_BASE_URL")
+        or os.environ.get("EMBEDDING_BASE_URL")
+    )
+
+
+def _embedding_classifier(conn):
+    if not embedding_intent_enabled(conn):
+        return None
+    config = getattr(conn, "config", {}) or {}
+    intent_section = config.get("Intent", {})
+    intent_config = intent_section.get("embedding", {}) if isinstance(intent_section, dict) else {}
+    signature = repr(intent_config) + os.environ.get("KSZ_INTENT_EMBEDDING_BASE_URL", "")
+    current = getattr(conn, "ksz_embedding_intent", None)
+    if current is None or getattr(conn, "ksz_embedding_intent_signature", None) != signature:
+        current = EmbeddingIntentClassifier(intent_config)
+        conn.ksz_embedding_intent = current
+        conn.ksz_embedding_intent_signature = signature
+    return current
+
+
+def search_tool_disabled(conn, name):
+    allowed = getattr(conn, "ksz_online_search_tools", None)
+    return name in ONLINE_SEARCH_TOOLS and allowed is not None and name not in allowed
+
+
+def queue_search_feedback(conn, tool_name, arguments, sentence_id, *, start_turn=False):
+    scheduler = getattr(conn, "tool_feedback", None)
+    query = arguments.get("query") if isinstance(arguments, dict) else None
+    if (
+        not isinstance(scheduler, create_tool_feedback)
+        or not isinstance(query, str) or not query.strip()
+        or search_tool_disabled(conn, tool_name)
+        or not conn.func_handler.has_tool(tool_name)
+    ):
+        return False
+    if start_turn and sentence_id == conn.sentence_id and not conn.client_abort:
+        with thinking_scope():
+            start_thinking(conn, sentence_id)
+    return scheduler.announce_search(sentence_id, start_turn=start_turn)
+
+
+async def classify_embedding_intent(conn, text):
+    intent_text = normalize_intent_text(text)
+    if not intent_text:
+        return None
+    if (volume := volume_command(intent_text)) is not None:
+        return json.dumps({"function_call": {"name": DEVICE_VOLUME_TOOL, "arguments": volume}})
+    if is_greeting(intent_text):
+        conn.ksz_route = "direct_answer"
+        conn.ksz_route_version = 1
+        conn.ksz_route_confidence = 1.0
+        conn.ksz_route_margin = 1.0
+        return json.dumps({
+            "route": "direct_answer",
+            "confidence": 1.0,
+            "margin": 1.0,
+            "function_call": {"name": "continue_chat", "arguments": "{}"},
+        }, ensure_ascii=False)
+    classifier = _embedding_classifier(conn)
+    if device_volume_hint(intent_text):
+        try:
+            volume = (
+                await classifier.classify_device_volume(intent_text)
+                if classifier is not None and classifier.configured else None
+            )
+        except Exception as error:
+            conn.logger.bind(tag=__name__).warning(
+                f"设备意图 Embedding 失败，回退设备工具: {type(error).__name__}"
+            )
+            volume = None
+        volume = volume if volume is not None else infer_volume_command(intent_text)
+        if volume is not None:
+            return json.dumps({
+                "function_call": {"name": DEVICE_VOLUME_TOOL, "arguments": volume},
+            }, ensure_ascii=False)
+        conn.logger.bind(tag=__name__).info("设备音量意图无法解析，提示用户重试")
+        return json.dumps({
+            "function_call": {"name": DEVICE_RETRY_TOOL, "arguments": {}},
+        }, ensure_ascii=False)
+    if device_control_hint(intent_text):
+        conn.logger.bind(tag=__name__).info("设备控制意图未确认，提示用户重试")
+        return json.dumps({
+            "function_call": {"name": DEVICE_RETRY_TOOL, "arguments": {}},
+        }, ensure_ascii=False)
+    runtime = runtime_for(conn)
+    venue = runtime.context(conn.device_id).get("venue_context") if runtime else None
+    explicit = explicit_tool_name(intent_text)
+    external = runtime and explicit is None and external_museum_query(intent_text, venue)
+    explicit_search = explicit in ONLINE_SEARCH_INTENTS
+    if not (external or explicit_search or (classifier is not None and classifier.configured)):
+        return None
+    handler = getattr(conn, "func_handler", None)
+    available = set()
+    if handler is not None:
+        try:
+            deadline = asyncio.get_running_loop().time() + 3
+            while not getattr(handler, "finish_init", True) and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.05)
+            available.update(
+                item.get("function", {}).get("name")
+                for item in handler.get_functions()
+                if isinstance(item, dict)
+            )
+        except Exception:
+            pass
+    search_tool = select_search_tool(available)
+    if search_tool:
+        available = {
+            name for name in available
+            if name not in ONLINE_SEARCH_TOOLS or name == search_tool
+        }
+    try:
+        reply_language = response_language(conn)
+        language = {
+            "zh-CN": "zh_CN", "en": "en_US", "ja": "ja_JP", "ko": "ko_KR",
+        }.get(reply_language, "zh_CN")
+        if re.search(
+            r"(?:刚才|之前|上一轮).{0,12}(?:聊了什么|聊过什么|说了什么|问了什么|问过什么|谈了什么)"
+            r"|what (?:did (?:we|i)|were we) (?:talk(?:ing)? about|discuss(?:ing)?|ask)"
+            r"|さっき何を話|아까 무슨 얘기",
+            intent_text, re.IGNORECASE,
+        ) and explicit is None:
+            conn.ksz_edition_clarification = None
+            result = {"route": "direct_answer", "confidence": 1.0, "margin": 1.0}
+        elif search_tool and (
+            edition_result := await edition_search_intent(
+                conn, classifier, intent_text, reply_language, search_tool,
+            )
+        ) is not None:
+            route = search_tool if "function_call" in edition_result else "search_clarification"
+            conn.logger.bind(tag=__name__).info(f"活动届次追问路由: {route}")
+            return json.dumps(edition_result, ensure_ascii=False)
+        elif external and search_tool:
+            result = {"function_call": {"name": search_tool, "arguments": {"query": text}}}
+        elif search_tool is None and (external or explicit_search):
+            result = {"route": "direct_answer", "confidence": 1.0, "margin": 1.0}
+        elif classifier is not None:
+            result = await classifier.classify(intent_text, available, language, search_tool)
+        else:
+            result = None
+        if result and result.get("route") == "direct_answer":
+            conn.ksz_route = "direct_answer"
+            conn.ksz_route_version = 1
+            conn.ksz_route_confidence = result.get("confidence", 0.0)
+            conn.ksz_route_margin = result.get("margin", 0.0)
+            result = {
+                "function_call": {"name": "continue_chat", "arguments": "{}"},
+                **result,
+            }
+        if result and result.pop("nearby", False):
+            _, city = location_context(conn)
+            if city:
+                result["function_call"]["arguments"]["query"] = f"{city} {intent_text}"
+            else:
+                result["function_call"]["arguments"]["query"] = ""
+    except Exception as error:
+        conn.logger.bind(tag=__name__).warning(
+            f"Embedding 意图识别失败，回退普通生成: {type(error).__name__}: {error}"
+        )
+        return None
+    if result is not None:
+        conn.logger.bind(tag=__name__).info(
+            f"Embedding 意图识别结果: {result.get('function_call', {}).get('name')}"
+        )
+    return json.dumps(result, ensure_ascii=False) if result is not None else None
+
+
+async def execute_embedding_tool(conn, call):
+    handler = conn.func_handler
+    if call["name"] not in ONLINE_SEARCH_TOOLS:
+        return await handler.handle_llm_function_call(conn, call)
+    if search_tool_disabled(conn, call["name"]) or not handler.has_tool(call["name"]):
+        return ActionResponse(Action.ERROR, response="联网搜索工具未配置")
+    arguments = call.get("arguments", {})
+    if isinstance(arguments, str):
+        arguments = json.loads(arguments) if arguments else {}
+    if not isinstance(arguments, dict) or not arguments.get("query"):
+        return ActionResponse(Action.RESPONSE, response="您想搜索什么？")
+    return await handler.handle_llm_function_call(conn, call)
+
+
+def tool_reply_unavailable(conn):
+    return {
+        "en": "I couldn't summarize the results. Please try again.",
+        "ja": "検索結果をまとめられませんでした。もう一度お試しください。",
+        "ko": "검색 결과를 정리할 수 없습니다. 다시 시도해 주세요.",
+    }.get(response_language(conn), "暂时无法整理查询结果，请稍后再试。")
+
+
+def answer_embedding_tool(conn, call, question, evidence):
+    conn.dialogue.put(Message(role="assistant", tool_calls=[{
+        "id": call["id"], "type": "function",
+        "function": {"name": call["name"], "arguments": call["arguments"]},
+    }]))
+    conn.dialogue.put(Message(
+        role="tool", tool_call_id=call["id"],
+        content=evidence if isinstance(evidence, str) else json.dumps(evidence, ensure_ascii=False),
+    ))
+    trim_connection(conn)
+    messages, extra_body = conn._prepare_llm_request(question, conn.sentence_id, depth=5)
+    return "".join(conn.llm.response(
+        conn.session_id, messages, extra_body=extra_body, **response_options(conn),
+    )) or None
 
 
 def create_runtime(server):
@@ -68,8 +304,13 @@ def create_runtime(server):
         raise ValueError("KSZ_MANAGEMENT_API_URL must be an HTTP(S) integration API URL")
     if not token or len(control_token) < 32:
         raise ValueError("KSZ guide requires a management token and a control token of at least 32 characters")
+    environment = os.environ.get("KSZ_DEVICE_ENVIRONMENT")
+    if environment not in {"museum", "showroom"}:
+        raise ValueError("KSZ_DEVICE_ENVIRONMENT must be museum or showroom")
     settings = GuideSettings.from_env()
-    runtime = GuideRuntime(ManagementClient(base_url, token), server, guide_enabled=guide_enabled, settings=settings)
+    client = ManagementClient(base_url, token, environment=environment,
+                              metadata_config=getattr(server, "config", {}).get("manager-api"))
+    runtime = GuideRuntime(client, server, guide_enabled=guide_enabled, settings=settings)
     runtime.control_token = control_token
     return runtime
 
@@ -174,6 +415,9 @@ def on_hello_complete(conn):
 
 
 def on_disconnect(conn):
+    tour = getattr(conn, "ksz_fixed_tour", None)
+    if tour and tour.task and not tour.task.done():
+        tour.task.cancel()
     close_thinking(conn)
     interrupt_response(conn, "disconnected")
     close_location(conn)
@@ -214,7 +458,18 @@ async def handle_control_message(conn, message):
 def response_options(conn):
     runtime = runtime_for(conn)
     settings = runtime.settings if runtime else GuideSettings.from_env()
-    return {"max_tokens": settings.narration_max_tokens}
+    options = {"max_tokens": settings.narration_max_tokens}
+    if getattr(type(getattr(conn, "llm", None)), "supports_rag_display", False):
+        sentence_id = conn.sentence_id
+
+        async def show_rag():
+            from core.handle.sendAudioHandle import send_display_message
+
+            if conn.sentence_id == sentence_id and not conn.client_abort:
+                await send_display_message(conn, "% RAG")
+
+        options["on_rag"] = lambda: asyncio.run_coroutine_threadsafe(show_rag(), conn.loop)
+    return options
 
 
 async def handle_legacy_event(conn, message):
@@ -258,12 +513,18 @@ def filter_context(conn, values):
         values["device_location"] = location
     if runtime is None:
         return values
-    return validated_context(runtime, conn.device_id, values)
+    result = validated_context(runtime, conn.device_id, values)
+    for key in ("ksz_route", "ksz_route_version", "ksz_route_confidence", "ksz_route_margin"):
+        value = getattr(conn, key, None)
+        if value is not None:
+            result[key] = value
+            setattr(conn, key, None)
+    return result
 
 
 def validated_context(runtime, device_mac, values):
     result = dict(values)
-    for key in ("last_beacon_id", "venue_id", "venue_context", "beacon_mac", "guide_policy_revision"):
+    for key in ("device_mode", "last_beacon_id", "venue_id", "venue_context", "beacon_mac", "beacon_museum_code", "guide_policy_revision"):
         result.pop(key, None)
     result.update(runtime.context(device_mac))
     return result
@@ -275,6 +536,8 @@ def vision_context(server, device_mac, values):
     find = getattr(server, "find_device_connection", None)
     conn = find({"device_id": device_mac}) if callable(find) else None
     location = location_value(conn) if conn is not None else None
+    if conn is not None and (identity := configured_identity(conn)):
+        result = {**result, **identity}
     if "device_location" in result or location is not None:
         result = dict(result)
         result.pop("device_location", None)
@@ -284,15 +547,19 @@ def vision_context(server, device_mac, values):
 
 
 def extend_vision_payload(payload, kwargs):
-    for key in ("ksz_prompt_context", "venue_id", "venue_context", "beacon_mac", "guide_policy_revision",
-                "device_location", "session_id", "image_id", "image_seq", "captured_at"):
+    for key in ("ksz_prompt_context", "device_mode", "venue_id", "venue_context", "beacon_mac", "guide_policy_revision",
+                "device_location", "session_id", "image_id", "image_seq", "captured_at",
+                "agent_name", "assistant_name"):
         if kwargs.get(key) is not None:
             payload[key] = kwargs[key]
     if kwargs.get("history"):
         payload["messages"] = [*kwargs["history"], *payload["messages"]]
     if kwargs.get("ksz_prompt_context") is not None:
         return payload
-    context = venue_prompt("", kwargs.get("venue_context"))
+    context = venue_prompt(
+        "", kwargs.get("venue_context"), kwargs.get("device_mode"),
+        assistant_name=kwargs.get("assistant_name"),
+    )
     if location := kwargs.get("device_location"):
         context += "\n" + location_description(location)
     if context.strip():
@@ -304,6 +571,14 @@ def track_chat(function):
     @functools.wraps(function)
     def tracked(conn, *args, **kwargs):
         cancel_idle_greeting(conn)
+        if (kwargs.get("depth", args[1] if len(args) > 1 else 0) == 0
+                and getattr(conn, "ksz_fixed_tour", None) is not None
+                and getattr(conn, "loop", None) is not None):
+            from .fixed import resume_fixed_chat, stop_fixed
+            asyncio.run_coroutine_threadsafe(stop_fixed(conn), conn.loop).result()
+            conn.client_abort = False
+            if resume_fixed_chat(conn, args[0] if args else kwargs.get("query")):
+                return True
         with thinking_scope():
             if runtime_for(conn) is None:
                 return function(conn, *args, **kwargs)

@@ -1,0 +1,105 @@
+diff --git a/core/connection.py b/core/connection.py
+index 3d9ef51..a91f181 100644
+--- a/core/connection.py
++++ b/core/connection.py
+@@ -1418,6 +1418,10 @@ class ConnectionHandler:
+         MAX_DEPTH = 5
+         final_answer_instruction = None
+         force_final_answer = False  # 标记是否强制最终回答
++        embedding_use_tools = bool(getattr(self, "ksz_embedding_use_tools", False))
++        if depth == 0:
++            self.ksz_embedding_use_tools = False
++        tool_call_mode = self.intent_type == "function_call" or embedding_use_tools
+ 
+         if depth >= MAX_DEPTH:
+             self.logger.bind(tag=TAG).debug(
+@@ -1435,7 +1439,7 @@ class ConnectionHandler:
+         functions = None
+         # 达到最大深度时，禁用工具调用，强制 LLM 直接回答
+         if (
+-                self.intent_type == "function_call"
++                tool_call_mode
+                 and hasattr(self, "func_handler")
+                 and not force_final_answer
+         ):
+@@ -1452,7 +1456,7 @@ class ConnectionHandler:
+             if guide and final_answer_instruction and guide.configured_context_turns(self):
+                 llm_dialogue.append({"role": "user", "content": final_answer_instruction})
+ 
+-            if self.intent_type == "function_call" and functions is not None:
++            if tool_call_mode and functions is not None:
+                 # 使用支持functions的streaming接口
+                 llm_responses = self.llm.response_with_functions(
+                     self.session_id,
+@@ -1489,7 +1493,7 @@ class ConnectionHandler:
+             for response in llm_responses:
+                 if self.client_abort or current_sentence_id != self.sentence_id:
+                     break
+-                if self.intent_type == "function_call" and functions is not None:
++                if tool_call_mode and functions is not None:
+                     content, tools_call = response
+                     if "content" in response:
+                         content = response["content"]
+--- a/core/handle/intentHandler.py
++++ b/core/handle/intentHandler.py
+@@ -41,11 +41,13 @@
+         return True
+ 
+     if guide:
++        conn.ksz_embedding_use_tools = False
+         embedding_result = await guide.classify_embedding_intent(conn, text)
+         if embedding_result is not None:
+             conn.sentence_id = str(uuid.uuid4().hex)
+             return await process_intent_result(conn, embedding_result, text)
+         if conn.intent_type == "embedding":
++            conn.ksz_embedding_use_tools = True
+             return False
+ 
+     if conn.intent_type == "function_call":
+@@ -118,6 +120,13 @@
+             if function_name == "continue_chat":
+                 return False
+ 
++            if function_name == getattr(guide, "DEVICE_RETRY_TOOL", None):
++                await send_stt_message(conn, original_text)
++                conn.client_abort = False
++                conn.dialogue.put(Message(role="user", content=original_text))
++                speak_txt(conn, guide.device_retry_message(conn))
++                return True
++
+             if function_name == "result_for_context":
+                 await send_stt_message(conn, original_text)
+                 conn.client_abort = False
+@@ -183,8 +192,11 @@
+             enqueue_tool_report(conn, function_name, tool_input)
+ 
+             request_sentence_id = conn.sentence_id
++            is_volume = function_name == getattr(guide, "DEVICE_VOLUME_TOOL", None)
+             # 使用executor执行函数调用和结果处理
+             def process_function_call():
++                if is_volume and (conn.client_abort or conn.sentence_id != request_sentence_id):
++                    return
+                 conn.dialogue.put(Message(role="user", content=original_text))
+                 
+                 # 工具调用超时时间
+@@ -194,7 +206,9 @@
+                     is_camera = function_name in VISION_TOOL_NAMES
+                     deadline = time.monotonic() + (VISION_TIMEOUT if is_camera else tool_call_timeout)
+                     coroutine = (
+-                        run_vision_tool(conn, function_call_data, conn.sentence_id, deadline)
++                        guide.execute_volume_command(conn, tool_input, request_sentence_id, tool_call_timeout)
++                        if is_volume
++                        else run_vision_tool(conn, function_call_data, conn.sentence_id, deadline)
+                         if is_camera
+                         else guide.execute_embedding_tool(conn, function_call_data)
+                         if conn.intent_type == "embedding"
+@@ -208,6 +222,9 @@
+                     result = ActionResponse(
+                         action=Action.ERROR, result="工具调用超时，请一会再试下哈", response="工具调用超时，请一会再试下哈"
+                     )
++
++                if is_volume and (conn.client_abort or conn.sentence_id != request_sentence_id):
++                    return
+ 
+                 # 上报工具调用结果
+                 if result:

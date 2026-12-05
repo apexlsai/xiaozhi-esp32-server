@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
+from .feedback import CameraFeedbackScheduler
 from .presence import connection_is_open
 
 
@@ -43,9 +44,10 @@ async def _send(conn, emoji, emotion):
         return False
 
 
-async def _show(conn, state):
+async def _show(conn, state, *, reuse_visible=False):
     async with state.display.lock:
         if (state.pending and _owns(conn, state) and not conn.client_abort
+                and (not reuse_visible or not state.display.visible)
                 and (conn.features or {}).get("emoji", True)):
             state.display.visible = await _send(conn, "🤔", "thinking")
 
@@ -61,16 +63,21 @@ def _schedule(conn, coroutine):
         coroutine.close()
 
 
-def start_thinking(conn, response_id):
-    from .announcement import is_guide_announcement
-    if (not (getattr(conn, "features", None) or {}).get("emoji", True)
-            or is_guide_announcement(conn)):
-        return
+def _new_thinking(conn, response_id):
     state = Thinking(conn.websocket, conn.session_id, response_id)
     previous = getattr(conn, "ksz_thinking", None)
     if previous is not None and previous.socket is conn.websocket and previous.session_id == conn.session_id:
         state.display = previous.display
     conn.ksz_thinking = state
+    return state
+
+
+def start_thinking(conn, response_id):
+    from .announcement import is_guide_announcement
+    if (not (getattr(conn, "features", None) or {}).get("emoji", True)
+            or is_guide_announcement(conn)):
+        return
+    state = _new_thinking(conn, response_id)
     _current.set((conn, state))
     _schedule(conn, _show(conn, state))
 
@@ -106,9 +113,34 @@ async def send_response_emotion(conn, emoji, emotion, response_id):
     from core.utils.textUtils import send_emotion
     if conn.sentence_id != response_id or conn.client_abort:
         return
+    feedback = getattr(conn, "tool_feedback", None)
+    if isinstance(feedback, CameraFeedbackScheduler) and feedback.defer_search_answer_emotion(
+        response_id, emoji, emotion
+    ):
+        return
     await finish_thinking(conn, response_id, restore=False)
     if conn.sentence_id == response_id and not conn.client_abort:
         await send_emotion(conn, emoji, emotion)
+
+
+async def prepare_sentence_emotion(conn, text, sentence_id, emotion_context):
+    sentence_id = sentence_id or conn.sentence_id
+    feedback = getattr(conn, "tool_feedback", None)
+    if isinstance(feedback, CameraFeedbackScheduler):
+        is_feedback, answer_emotion = feedback.search_sentence_start(text, sentence_id)
+        if is_feedback:
+            if (conn.features or {}).get("emoji", True):
+                state = getattr(conn, "ksz_thinking", None)
+                if state is None or not state.pending or not _owns(conn, state):
+                    state = _new_thinking(conn, sentence_id)
+                conn.last_tts_emotion_marker = None
+                await _show(conn, state, reuse_visible=True)
+            return None
+        if answer_emotion is not None and emotion_context is None:
+            await send_response_emotion(conn, *answer_emotion, sentence_id)
+            return None
+    await finish_thinking(conn, sentence_id, restore=emotion_context is None)
+    return emotion_context
 
 
 @contextmanager

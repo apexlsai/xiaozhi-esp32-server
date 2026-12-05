@@ -1,0 +1,229 @@
+diff --git a/core/connection.py b/core/connection.py
+index a91f181..088672b 100644
+--- a/core/connection.py
++++ b/core/connection.py
+@@ -902,6 +902,12 @@ class ConnectionHandler:
+             self.logger.bind(tag=TAG).error(f"异步获取差异化配置失败: {e}")
+             private_config = {}
+ 
++        if guide:
++            plugins = private_config.get("plugins")
++            self.ksz_online_search_tools = frozenset(guide.ONLINE_SEARCH_TOOLS).intersection(
++                plugins if isinstance(plugins, dict) else ()
++            )
++
+         init_llm, init_tts, init_memory, init_intent = (
+             False,
+             False,
+@@ -1418,10 +1424,11 @@ class ConnectionHandler:
+         MAX_DEPTH = 5
+         final_answer_instruction = None
+         force_final_answer = False  # 标记是否强制最终回答
+-        embedding_use_tools = bool(getattr(self, "ksz_embedding_use_tools", False))
++        tool_call_mode = getattr(self, "ksz_embedding_use_tools", None)
+         if depth == 0:
+-            self.ksz_embedding_use_tools = False
+-        tool_call_mode = self.intent_type == "function_call" or embedding_use_tools
++            self.ksz_embedding_use_tools = None
++        if tool_call_mode is None:
++            tool_call_mode = self.intent_type == "function_call"
+ 
+         if depth >= MAX_DEPTH:
+             self.logger.bind(tag=TAG).debug(
+@@ -1687,11 +1694,17 @@ class ConnectionHandler:
+                         run_vision_tool(self, tool_call_data, current_sentence_id, deadline)
+                         if is_camera else self.func_handler.handle_llm_function_call(self, tool_call_data)
+                     )
+-                    feedback_key = self.tool_feedback.schedule(
+-                        tool_call_data["name"],
+-                        tool_call_data["id"],
+-                        current_sentence_id,
+-                    )
++                    feedback_key = None
++                    if guide and tool_call_data["name"] in guide.ONLINE_SEARCH_TOOLS:
++                        guide.queue_search_feedback(
++                            self, tool_call_data["name"], tool_input, current_sentence_id
++                        )
++                    else:
++                        feedback_key = self.tool_feedback.schedule(
++                            tool_call_data["name"],
++                            tool_call_data["id"],
++                            current_sentence_id,
++                        )
+                     future = asyncio.run_coroutine_threadsafe(coroutine, self.loop)
+                     futures_with_data.append(
+                         (future, tool_call_data, tool_input, feedback_key, deadline)
+diff --git a/core/handle/intentHandler.py b/core/handle/intentHandler.py
+index 5a18ea8..6363659 100644
+--- a/core/handle/intentHandler.py
++++ b/core/handle/intentHandler.py
+@@ -15,6 +15,7 @@ from core.handle.reportHandle import enqueue_tool_report
+ from core.utils.util import remove_punctuation_and_length
+ from core.providers.tts.dto.dto import TTSMessageDTO, SentenceType
+ from core.utils.ksz_extension import guide
++from core.utils.tts_emotion import EmotionStreamParser
+ from core.utils.vision_stream import VISION_TOOL_NAMES, VISION_TIMEOUT, run_vision_tool
+ 
+ TAG = __name__
+@@ -41,7 +42,7 @@ async def handle_user_intent(conn: "ConnectionHandler", text):
+         return True
+ 
+     if guide:
+-        conn.ksz_embedding_use_tools = False
++        conn.ksz_embedding_use_tools = None
+         embedding_result = await guide.classify_embedding_intent(conn, text)
+         if embedding_result is not None:
+             conn.sentence_id = str(uuid.uuid4().hex)
+@@ -118,6 +119,11 @@ async def process_intent_result(
+             )
+             function_name = intent_data["function_call"]["name"]
+             if function_name == "continue_chat":
++                if intent_data.get("route") == "direct_answer":
++                    conn.ksz_embedding_use_tools = False
++                return False
++            if guide and guide.search_tool_disabled(conn, function_name):
++                conn.ksz_embedding_use_tools = False
+                 return False
+ 
+             if function_name == getattr(guide, "DEVICE_RETRY_TOOL", None):
+@@ -193,9 +199,23 @@ async def process_intent_result(
+ 
+             request_sentence_id = conn.sentence_id
+             is_volume = function_name == getattr(guide, "DEVICE_VOLUME_TOOL", None)
++            is_search = function_name in getattr(guide, "ONLINE_SEARCH_TOOLS", ())
++            search_feedback = is_search and guide.queue_search_feedback(
++                conn, function_name, tool_input, request_sentence_id, start_turn=True
++            )
++
++            def speak_result(text):
++                if is_search:
++                    speak_txt(
++                        conn, text, sentence_id=request_sentence_id,
++                        start_turn=not search_feedback, parse_emotion=True,
++                    )
++                else:
++                    speak_txt(conn, text)
++
+             # 使用executor执行函数调用和结果处理
+             def process_function_call():
+-                if is_volume and (conn.client_abort or conn.sentence_id != request_sentence_id):
++                if (is_volume or is_search) and (conn.client_abort or conn.sentence_id != request_sentence_id):
+                     return
+                 conn.dialogue.put(Message(role="user", content=original_text))
+                 
+@@ -223,7 +243,7 @@ async def process_intent_result(
+                         action=Action.ERROR, result="工具调用超时，请一会再试下哈", response="工具调用超时，请一会再试下哈"
+                     )
+ 
+-                if is_volume and (conn.client_abort or conn.sentence_id != request_sentence_id):
++                if (is_volume or is_search) and (conn.client_abort or conn.sentence_id != request_sentence_id):
+                     return
+ 
+                 # 上报工具调用结果
+@@ -233,7 +253,7 @@ async def process_intent_result(
+                     if result.action == Action.RESPONSE:  # 直接回复前端
+                         text = result.response
+                         if text is not None:
+-                            speak_txt(conn, text)
++                            speak_result(text)
+                     elif result.action == Action.REQLLM:  # 调用函数后再请求llm生成回复
+                         text = result.result
+                         if conn.intent_type == "embedding":
+@@ -247,7 +267,7 @@ async def process_intent_result(
+                                 conn.logger.bind(tag=TAG).error(f"工具结果生成失败: {type(error).__name__}")
+                                 llm_result = None
+                             if not conn.client_abort and conn.sentence_id == request_sentence_id:
+-                                speak_txt(conn, llm_result or guide.tool_reply_unavailable(conn))
++                                speak_result(llm_result or guide.tool_reply_unavailable(conn))
+                         else:
+                             conn.dialogue.put(Message(role="tool", content=text))
+                             try:
+@@ -258,14 +278,14 @@ async def process_intent_result(
+                             except Exception as e:
+                                 conn.logger.bind(tag=TAG).error(f"LLM生成回复失败: {e}")
+                                 llm_result = text
+-                            speak_txt(conn, llm_result or text)
++                            speak_result(llm_result or text)
+                     elif (
+                         result.action == Action.NOTFOUND
+                         or result.action == Action.ERROR
+                     ):
+                         text = result.response if result.response else result.result
+                         if text is not None:
+-                            speak_txt(conn, text)
++                            speak_result(text)
+                     elif function_name != "play_music":
+                         # For backward compatibility with original code
+                         # 获取当前最新的文本索引
+@@ -273,7 +293,7 @@ async def process_intent_result(
+                         if text is None:
+                             text = result.result
+                         if text is not None:
+-                            speak_txt(conn, text)
++                            speak_result(text)
+ 
+             # 将函数执行放在线程池中
+             conn.executor.submit(process_function_call)
+@@ -284,21 +304,29 @@ async def process_intent_result(
+         return False
+ 
+ 
+-def speak_txt(conn: "ConnectionHandler", text):
+-    # 记录文本到 sentence_id 映射
+-    conn.tts.store_tts_text(conn.sentence_id, text)
+-
+-    conn.tts.tts_text_queue.put(
+-        TTSMessageDTO(
+-            sentence_id=conn.sentence_id,
+-            sentence_type=SentenceType.FIRST,
+-            content_type=ContentType.ACTION,
++def speak_txt(conn: "ConnectionHandler", text, *, sentence_id=None, start_turn=True, parse_emotion=False):
++    if sentence_id is not None and (conn.client_abort or conn.sentence_id != sentence_id):
++        return
++    sentence_id = sentence_id or conn.sentence_id
++    if not parse_emotion:
++        conn.tts.store_tts_text(sentence_id, text)
++    if start_turn:
++        conn.tts.tts_text_queue.put(
++            TTSMessageDTO(
++                sentence_id=sentence_id,
++                sentence_type=SentenceType.FIRST,
++                content_type=ContentType.ACTION,
++            )
+         )
+-    )
+-    conn.tts.tts_one_sentence(conn, ContentType.TEXT, content_detail=text)
++    if parse_emotion:
++        parser = EmotionStreamParser(enabled=(conn.features or {}).get("emoji", True))
++        text = conn._queue_emotional_tts_text(parser, text, sentence_id)
++        conn.tts.store_tts_text(sentence_id, text)
++    else:
++        conn.tts.tts_one_sentence(conn, ContentType.TEXT, content_detail=text, sentence_id=sentence_id)
+     conn.tts.tts_text_queue.put(
+         TTSMessageDTO(
+-            sentence_id=conn.sentence_id,
++            sentence_id=sentence_id,
+             sentence_type=SentenceType.LAST,
+             content_type=ContentType.ACTION,
+         )
+diff --git a/core/providers/tools/unified_tool_manager.py b/core/providers/tools/unified_tool_manager.py
+index f69a6dc..4394b9a 100644
+--- a/core/providers/tools/unified_tool_manager.py
++++ b/core/providers/tools/unified_tool_manager.py
+@@ -2,6 +2,7 @@
+ 
+ from typing import Dict, List, Optional, Any
+ from config.logger import setup_logging
++from core.utils.ksz_extension import guide
+ from plugins_func.register import Action, ActionResponse
+ from .base import ToolType, ToolDefinition, ToolExecutor
+ 
+@@ -37,6 +38,8 @@ class ToolManager:
+             try:
+                 tools = executor.get_tools()
+                 for name, definition in tools.items():
++                    if guide and guide.search_tool_disabled(self.conn, name):
++                        continue
+                     if name in all_tools:
+                         self.logger.warning(f"工具名称冲突: {name}")
+                     all_tools[name] = definition

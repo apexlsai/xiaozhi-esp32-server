@@ -31,6 +31,7 @@ def test_invalid_guide_settings_fail_with_environment_key(key, value):
 async def test_environment_configures_runtime_and_effective_device_policy(monkeypatch):
     values = {
         "KSZ_GUIDE_ENABLED": "1", "KSZ_GUIDE_PRESENCE_ENABLED": "0",
+        "KSZ_DEVICE_ENVIRONMENT": "museum",
         "KSZ_MANAGEMENT_API_URL": "http://unused/api/v1/integration",
         "KSZ_MANAGEMENT_API_TOKEN": "test-token", "KSZ_GUIDE_CONTROL_TOKEN": "x" * 32,
         "KSZ_GUIDE_AUTO_ANNOUNCE_ENABLED": " off ",
@@ -152,7 +153,7 @@ async def test_configured_expiry_prevents_stale_wakeup(expires):
     assert h.runtime.context(DEVICE)["beacon_mac"] == beacon(2).mac
     assert h.runtime.state(DEVICE).pending is not None
     h.clock.now = 103
-    assert bool(h.runtime.context(DEVICE)) == (expires != "position")
+    assert ("beacon_mac" in h.runtime.context(DEVICE)) == (expires != "position")
     await h.runtime.tick()
     assert h.runtime.state(DEVICE).pending is None
     assert not await h.runtime.bind(h.conn(), {"activation_id": wake["activation_id"],

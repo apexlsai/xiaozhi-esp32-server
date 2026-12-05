@@ -1,0 +1,62 @@
+diff --git a/plugins_func/functions/random_joke.py b/plugins_func/functions/random_joke.py
+new file mode 100644
+index 0000000..1926842
+--- /dev/null
++++ b/plugins_func/functions/random_joke.py
+@@ -0,0 +1,56 @@
++import random
++from typing import TYPE_CHECKING
++
++from plugins_func.register import register_function, ToolType, ActionResponse, Action
++
++if TYPE_CHECKING:
++    from core.connection import ConnectionHandler
++
++
++RANDOM_JOKE_FUNCTION_DESC = {
++    "type": "function",
++    "function": {
++        "name": "random_joke",
++        "description": "随机讲一个笑话。用户要求讲笑话、冷笑话或逗乐时调用。工具会从预置笑话中随机选择，也可按配置概率让LLM即兴生成。",
++        "parameters": {
++            "type": "object",
++            "properties": {},
++            "required": [],
++        },
++    },
++}
++
++
++def _config(conn):
++    plugins = getattr(conn, "config", {}).get("plugins", {})
++    config = plugins.get("random_joke", {}) if isinstance(plugins, dict) else {}
++    return config if isinstance(config, dict) else {}
++
++
++def _jokes(value):
++    if isinstance(value, str):
++        return [line.strip() for line in value.splitlines() if line.strip()]
++    if isinstance(value, list):
++        return [item.strip() for item in value if isinstance(item, str) and item.strip()]
++    return []
++
++
++def _probability(value):
++    try:
++        return min(100.0, max(0.0, float(value))) / 100
++    except (TypeError, ValueError):
++        return 0.2
++
++
++@register_function("random_joke", RANDOM_JOKE_FUNCTION_DESC, ToolType.SYSTEM_CTL)
++async def random_joke(conn: "ConnectionHandler", query: str = None):
++    config = _config(conn)
++    jokes = _jokes(config.get("jokes", []))
++    if not jokes or random.random() < _probability(config.get("llm_probability", 20)):
++        return ActionResponse(
++            Action.REQLLM,
++            "请讲一个简短、原创、适合普通观众的中文笑话，只输出笑话正文，不要解释创作过程。",
++            None,
++        )
++    joke = random.choice(jokes)
++    return ActionResponse(Action.RESPONSE, result=joke, response=joke)

@@ -1,0 +1,27 @@
+--- a/main/manager-api/src/main/resources/db/changelog/db.changelog-master.yaml
++++ b/main/manager-api/src/main/resources/db/changelog/db.changelog-master.yaml
+@@ -851,3 +851,24 @@
+         - sqlFile:
+             encoding: utf8
+             path: classpath:db/changelog/202612031200.sql
++  - changeSet:
++      id: ksz-qwen-tts
++      author: JacobNg1
++      changes:
++        - sqlFile:
++            encoding: utf8
++            path: classpath:db/changelog/ksz-qwen-tts.sql
++  - changeSet:
++      id: ksz-cosyvoice-v3-flash
++      author: JacobNg1
++      changes:
++        - sqlFile:
++            encoding: utf8
++            path: classpath:db/changelog/ksz-cosyvoice-v3-flash.sql
++  - changeSet:
++      id: ksz-qwen-tts-audio-params
++      author: JacobNg1
++      changes:
++        - sqlFile:
++            encoding: utf8
++            path: classpath:db/changelog/ksz-qwen-tts-audio-params.sql
