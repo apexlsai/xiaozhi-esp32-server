@@ -1,17 +1,21 @@
 import asyncio
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from core.providers.tts.dto.dto import SentenceType
 from core.providers.tools.base import ToolDefinition, ToolType
 from core.providers.tools.unified_tool_manager import ToolManager
 from ksz_guide import integration
+from ksz_guide.feedback import SEARCH_PHRASES, CameraFeedbackScheduler
 from ksz_guide.intent_embedding import EmbeddingIntentClassifier, external_museum_query, is_greeting
 from ksz_guide.search_parallel import attach_web_search
 from plugins_func.register import Action, ActionResponse
-from test_guide_announcement import conn as chat_conn, spoken, assistant_text
+from test_guide_announcement import conn as chat_conn, messages, spoken, assistant_text
 
 
 def test_search_router_does_not_invent_tools():
@@ -26,25 +30,76 @@ def test_search_router_preserves_model_selected_calls():
 
 
 @pytest.mark.asyncio
-async def test_search_tools_are_executed_only_when_model_selected(chat_conn, monkeypatch):
+@pytest.mark.parametrize("tools", [("web_search",), ("yuanbao_search",), ("web_search", "yuanbao_search")])
+async def test_model_selected_search_queues_feedback_once_before_tools(chat_conn, monkeypatch, tools):
     chat_conn.loop = asyncio.get_running_loop()
     chat_conn.intent_type = "function_call"
+    chat_conn.stop_event = threading.Event()
+    chat_conn.tool_feedback = CameraFeedbackScheduler(chat_conn, choose=lambda phrases: phrases[0])
+    chat_conn.tts.tts_tool_feedback = chat_conn.tts.tts_complete_sentence
+    chat_conn.func_handler.has_tool = lambda name: name in tools
+    prompts_at_dispatch = []
+
+    async def execute(conn, call):
+        prompts_at_dispatch.append((call["name"], spoken(conn)))
+        return ActionResponse(Action.REQLLM, result="检索事实")
+
     chat_conn.func_handler.handle_llm_function_call = AsyncMock(
-        return_value=ActionResponse(Action.REQLLM, result="检索事实")
+        side_effect=execute
     )
     monkeypatch.setattr("core.connection.enqueue_tool_report", Mock())
     chat_conn.llm.response_with_functions.side_effect = [
-        iter([("", [SimpleNamespace(index=0, id="search", function=SimpleNamespace(
-            name="web_search", arguments='{"query":"APEC峰会"}',
-        ))])]),
+        iter([("", [
+            SimpleNamespace(index=index, id=f"search-{index}", function=SimpleNamespace(
+                name=name, arguments='{"query":"APEC峰会"}',
+            ))
+            for index, name in enumerate(tools)
+        ])]),
         iter([("根据检索结果确认的回答。", None)]),
     ]
     await asyncio.to_thread(chat_conn.chat, "搜索一下APEC领导人峰会")
-    assert spoken(chat_conn) == "根据检索结果确认的回答。"
+    assert spoken(chat_conn) == SEARCH_PHRASES["zh-CN"][0] + "根据检索结果确认的回答。"
     assert assistant_text(chat_conn) == ["根据检索结果确认的回答。"]
-    assert [call.args[1]["name"] for call in chat_conn.func_handler.handle_llm_function_call.call_args_list] == [
-        "web_search"
+    assert prompts_at_dispatch == [(tool, SEARCH_PHRASES["zh-CN"][0]) for tool in tools]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["web_search", "yuanbao_search"])
+async def test_embedding_search_reuses_the_feedback_turn_for_answer(chat_conn, monkeypatch, tool):
+    from core.handle import intentHandler
+
+    chat_conn.loop = asyncio.get_running_loop()
+    chat_conn.intent_type = "embedding"
+    chat_conn.stop_event = threading.Event()
+    chat_conn.device_attributes = {"language": "en"}
+    chat_conn.tool_feedback = CameraFeedbackScheduler(chat_conn, choose=lambda phrases: phrases[0])
+    chat_conn.tts.tts_tool_feedback = chat_conn.tts.tts_complete_sentence
+    chat_conn.tts.tts_one_sentence = lambda conn, _, content_detail, sentence_id: (
+        conn.tts.tts_complete_sentence(conn, content_detail, sentence_id)
+    )
+    chat_conn.func_handler.has_tool = lambda name: name == tool
+
+    async def execute(conn, call):
+        assert call["name"] == tool
+        assert spoken(conn) == SEARCH_PHRASES["en"][0]
+        assert messages(conn)[0].sentence_type == SentenceType.FIRST
+        return ActionResponse(Action.REQLLM, result="Search results")
+
+    chat_conn.func_handler.handle_llm_function_call = AsyncMock(side_effect=execute)
+    chat_conn.llm.response.return_value = iter(["Here's what I found."])
+    monkeypatch.setattr(intentHandler, "send_stt_message", AsyncMock())
+    monkeypatch.setattr(intentHandler, "enqueue_tool_report", Mock())
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        chat_conn.executor = executor
+        intent = json.dumps({"function_call": {"name": tool, "arguments": {"query": "Latest news"}}})
+        assert await intentHandler.process_intent_result(chat_conn, intent, "Look up the latest news.")
+        await asyncio.wrap_future(executor.submit(lambda: None))
+
+    assert [message.sentence_type for message in messages(chat_conn)] == [
+        SentenceType.FIRST, SentenceType.MIDDLE, SentenceType.MIDDLE, SentenceType.LAST,
     ]
+    assert spoken(chat_conn) == SEARCH_PHRASES["en"][0] + "Here's what I found."
+    assert assistant_text(chat_conn) == ["Here's what I found."]
 
 
 def test_greeting_still_streams_without_waiting_for_the_complete_answer(chat_conn):

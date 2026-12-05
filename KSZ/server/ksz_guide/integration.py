@@ -111,6 +111,19 @@ def search_tool_disabled(conn, name):
     return name in ONLINE_SEARCH_TOOLS and allowed is not None and name not in allowed
 
 
+def queue_search_feedback(conn, tool_name, arguments, sentence_id, *, start_turn=False):
+    scheduler = getattr(conn, "tool_feedback", None)
+    query = arguments.get("query") if isinstance(arguments, dict) else None
+    if (
+        not isinstance(scheduler, create_tool_feedback)
+        or not isinstance(query, str) or not query.strip()
+        or search_tool_disabled(conn, tool_name)
+        or not conn.func_handler.has_tool(tool_name)
+    ):
+        return False
+    return scheduler.announce_search(sentence_id, start_turn=start_turn)
+
+
 async def classify_embedding_intent(conn, text):
     intent_text = normalize_intent_text(text)
     if not intent_text:

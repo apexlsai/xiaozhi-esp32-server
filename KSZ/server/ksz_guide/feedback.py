@@ -2,12 +2,32 @@ import random
 import threading
 from dataclasses import dataclass
 
+from core.providers.tts.dto.dto import ContentType, SentenceType, TTSMessageDTO
 from core.utils.tool_feedback import ToolFeedbackScheduler
 from .vision import vision_language
 from .tts import tts_complete_sentence
 
 
 CAMERA_TOOLS = {"self_camera_take_photo", "self.camera.take_photo"}
+SEARCH_PHRASES = {
+    "zh-CN": (
+        "让我联网核实一下。", "容我思考一下，请稍等。",
+        "我去查一下相关资料。", "稍等，我帮你查一下。",
+    ),
+    "en": (
+        "Let me check that online.", "One moment while I look that up.",
+        "I'll check a few sources.", "Give me a moment to verify that.",
+    ),
+    "ja": (
+        "ネットで確認しますね。", "少し調べますので、お待ちください。",
+        "関連する情報を探してみます。", "ちょっと確認してみますね。",
+    ),
+    "ko": (
+        "온라인으로 확인해 볼게요.", "잠시만요, 제가 찾아볼게요.",
+        "관련 자료를 찾아볼게요.", "조금만 기다려 주시면 확인해 볼게요.",
+    ),
+}
+
 CAMERA_PHRASES = {
     "zh-CN": (
         "我看看。", "让我瞧瞧。", "看看拍到了什么。", "拍的是什么呢？我来看看。",
@@ -160,6 +180,28 @@ class CameraFeedbackScheduler(ToolFeedbackScheduler):
     def close(self, state):
         with self.lock:
             self._close(state)
+
+    def announce_search(self, sentence_id, *, start_turn=False):
+        config = self.conn.config.get("tool_feedback")
+        if isinstance(config, dict) and not config.get("enabled", True):
+            return False
+        with self.lock:
+            key = (sentence_id, "online_search")
+            if (
+                not sentence_id or sentence_id != self.conn.sentence_id
+                or self.conn.client_abort or self.conn.stop_event.is_set()
+                or self.conn.tts is None or key in self.announced
+            ):
+                return False
+            if start_turn:
+                self.conn.tts.tts_text_queue.put(
+                    TTSMessageDTO(sentence_id, SentenceType.FIRST, ContentType.ACTION)
+                )
+            phrase = self.choose(SEARCH_PHRASES[self._language()])
+            tts_complete_sentence(self.conn, phrase, sentence_id, feedback=True)
+            self.announced = {item for item in self.announced if item[0] == sentence_id}
+            self.announced.add(key)
+            return True
 
     def schedule(self, tool_name, call_id, sentence_id):
         if tool_name not in CAMERA_TOOLS:
