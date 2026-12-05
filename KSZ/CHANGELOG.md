@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+## [0.2.1]
+
+0.2.1 公测版。
+
+### 变更
+
+- 服务端、智控台和 MQTT 网关在各自的完整镜像名中直接指定 Docker 标签。
+
 ### 新增
 
 - 联网搜索和元宝搜索执行前由小智按当前语言随机播报一句预设提示，同一轮最多播报一次。检索与语音合成并行。
@@ -271,7 +279,8 @@
 
 - `202607101600.sql` 尚未登记到 `db.changelog-master.yaml`；已有环境执行该迁移前必须备份数据库。
 
-[Unreleased]: https://github.com/apexlsai/xiaozhi-esp32-server/compare/ksz/v0.2.0...HEAD
+[Unreleased]: https://github.com/apexlsai/xiaozhi-esp32-server/compare/ksz/v0.2.1...HEAD
+[0.2.1]: https://github.com/apexlsai/xiaozhi-esp32-server/compare/ksz/v0.2.0...ksz/v0.2.1
 [0.2.0]: https://github.com/apexlsai/xiaozhi-esp32-server/compare/ksz/v0.1.2...ksz/v0.2.0
 [0.1.2]: https://github.com/apexlsai/xiaozhi-esp32-server/releases/tag/v0.1.2
 [0.1.1]: https://github.com/apexlsai/xiaozhi-esp32-server/releases/tag/ksz/v0.1.1
