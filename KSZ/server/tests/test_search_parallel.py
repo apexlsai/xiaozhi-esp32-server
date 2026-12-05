@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from core.providers.tts.dto.dto import SentenceType
+from core.handle.sendAudioHandle import _send_sentence_start
+from core.providers.tts.dto.dto import ContentType, SentenceType
 from core.providers.tools.base import ToolDefinition, ToolType
 from core.providers.tools.unified_tool_manager import ToolManager
 from ksz_guide import integration
@@ -64,29 +65,37 @@ async def test_model_selected_search_queues_feedback_once_before_tools(chat_conn
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool", ["web_search", "yuanbao_search"])
-async def test_embedding_search_reuses_the_feedback_turn_for_answer(chat_conn, monkeypatch, tool):
+@pytest.mark.parametrize(("tool", "marker", "answer_emotion"), [
+    ("web_search", "😌", "relaxed"),
+    ("yuanbao_search", "", "happy"),
+])
+@pytest.mark.parametrize("emoji_enabled", [True, False])
+async def test_embedding_search_sends_thinking_and_answer_emotions(
+    chat_conn, monkeypatch, tool, marker, answer_emotion, emoji_enabled,
+):
     from core.handle import intentHandler
 
     chat_conn.loop = asyncio.get_running_loop()
     chat_conn.intent_type = "embedding"
     chat_conn.stop_event = threading.Event()
-    chat_conn.device_attributes = {"language": "en"}
+    chat_conn.features = {"emoji": emoji_enabled}
+    chat_conn.device_attributes = {"language": "en", "apexls_role": "expert"}
     chat_conn.tool_feedback = CameraFeedbackScheduler(chat_conn, choose=lambda phrases: phrases[0])
     chat_conn.tts.tts_tool_feedback = chat_conn.tts.tts_complete_sentence
-    chat_conn.tts.tts_one_sentence = lambda conn, _, content_detail, sentence_id: (
-        conn.tts.tts_complete_sentence(conn, content_detail, sentence_id)
-    )
+    chat_conn.tts.supports_emotion_style = True
     chat_conn.func_handler.has_tool = lambda name: name == tool
+    answer = "Here's what I found."
+    delivered = []
 
     async def execute(conn, call):
+        delivered.extend(json.loads(item.args[0]) for item in conn.websocket.send.await_args_list)
         assert call["name"] == tool
         assert spoken(conn) == SEARCH_PHRASES["en"][0]
         assert messages(conn)[0].sentence_type == SentenceType.FIRST
         return ActionResponse(Action.REQLLM, result="Search results")
 
     chat_conn.func_handler.handle_llm_function_call = AsyncMock(side_effect=execute)
-    chat_conn.llm.response.return_value = iter(["Here's what I found."])
+    chat_conn.llm.response.return_value = iter([marker, answer])
     monkeypatch.setattr(intentHandler, "send_stt_message", AsyncMock())
     monkeypatch.setattr(intentHandler, "enqueue_tool_report", Mock())
     with ThreadPoolExecutor(max_workers=1) as executor:
@@ -95,11 +104,23 @@ async def test_embedding_search_reuses_the_feedback_turn_for_answer(chat_conn, m
         assert await intentHandler.process_intent_result(chat_conn, intent, "Look up the latest news.")
         await asyncio.wrap_future(executor.submit(lambda: None))
 
-    assert [message.sentence_type for message in messages(chat_conn)] == [
-        SentenceType.FIRST, SentenceType.MIDDLE, SentenceType.MIDDLE, SentenceType.LAST,
+    queued = messages(chat_conn)
+    assert [message.sentence_type for message in queued if message.content_type == ContentType.ACTION] == [
+        SentenceType.FIRST, SentenceType.LAST,
     ]
-    assert spoken(chat_conn) == SEARCH_PHRASES["en"][0] + "Here's what I found."
-    assert assistant_text(chat_conn) == ["Here's what I found."]
+    assert spoken(chat_conn) == SEARCH_PHRASES["en"][0] + answer
+    assert assistant_text(chat_conn) == [answer]
+    assert chat_conn.tts.texts[chat_conn.sentence_id] == answer
+    assert [item["emotion"] for item in delivered] == (["thinking"] if emoji_enabled else [])
+
+    emotions = [message.emotion_context for message in queued if message.content_type == ContentType.EMOTION]
+    assert [context.emotion for context in emotions] == ([answer_emotion] if emoji_enabled else [])
+    context = emotions[0] if emotions else None
+    await _send_sentence_start(chat_conn, answer, chat_conn.sentence_id, context)
+    wire = [json.loads(item.args[0]) for item in chat_conn.websocket.send.await_args_list]
+    assert [item.get("emotion", item.get("state")) for item in wire] == (
+        ["thinking", answer_emotion, "sentence_start"] if emoji_enabled else ["sentence_start"]
+    )
 
 
 def test_greeting_still_streams_without_waiting_for_the_complete_answer(chat_conn):

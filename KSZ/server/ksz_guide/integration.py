@@ -121,6 +121,9 @@ def queue_search_feedback(conn, tool_name, arguments, sentence_id, *, start_turn
         or not conn.func_handler.has_tool(tool_name)
     ):
         return False
+    if start_turn and sentence_id == conn.sentence_id and not conn.client_abort:
+        with thinking_scope():
+            start_thinking(conn, sentence_id)
     return scheduler.announce_search(sentence_id, start_turn=start_turn)
 
 

@@ -54,10 +54,18 @@ index a91f181..088672b 100644
                      futures_with_data.append(
                          (future, tool_call_data, tool_input, feedback_key, deadline)
 diff --git a/core/handle/intentHandler.py b/core/handle/intentHandler.py
-index 5a18ea8..1938924 100644
+index 5a18ea8..6363659 100644
 --- a/core/handle/intentHandler.py
 +++ b/core/handle/intentHandler.py
-@@ -41,7 +41,7 @@ async def handle_user_intent(conn: "ConnectionHandler", text):
+@@ -15,6 +15,7 @@ from core.handle.reportHandle import enqueue_tool_report
+ from core.utils.util import remove_punctuation_and_length
+ from core.providers.tts.dto.dto import TTSMessageDTO, SentenceType
+ from core.utils.ksz_extension import guide
++from core.utils.tts_emotion import EmotionStreamParser
+ from core.utils.vision_stream import VISION_TOOL_NAMES, VISION_TIMEOUT, run_vision_tool
+ 
+ TAG = __name__
+@@ -41,7 +42,7 @@ async def handle_user_intent(conn: "ConnectionHandler", text):
          return True
  
      if guide:
@@ -66,7 +74,7 @@ index 5a18ea8..1938924 100644
          embedding_result = await guide.classify_embedding_intent(conn, text)
          if embedding_result is not None:
              conn.sentence_id = str(uuid.uuid4().hex)
-@@ -118,6 +118,11 @@ async def process_intent_result(
+@@ -118,6 +119,11 @@ async def process_intent_result(
              )
              function_name = intent_data["function_call"]["name"]
              if function_name == "continue_chat":
@@ -78,7 +86,7 @@ index 5a18ea8..1938924 100644
                  return False
  
              if function_name == getattr(guide, "DEVICE_RETRY_TOOL", None):
-@@ -193,9 +198,20 @@ async def process_intent_result(
+@@ -193,9 +199,23 @@ async def process_intent_result(
  
              request_sentence_id = conn.sentence_id
              is_volume = function_name == getattr(guide, "DEVICE_VOLUME_TOOL", None)
@@ -89,7 +97,10 @@ index 5a18ea8..1938924 100644
 +
 +            def speak_result(text):
 +                if is_search:
-+                    speak_txt(conn, text, sentence_id=request_sentence_id, start_turn=not search_feedback)
++                    speak_txt(
++                        conn, text, sentence_id=request_sentence_id,
++                        start_turn=not search_feedback, parse_emotion=True,
++                    )
 +                else:
 +                    speak_txt(conn, text)
 +
@@ -100,7 +111,7 @@ index 5a18ea8..1938924 100644
                      return
                  conn.dialogue.put(Message(role="user", content=original_text))
                  
-@@ -223,7 +239,7 @@ async def process_intent_result(
+@@ -223,7 +243,7 @@ async def process_intent_result(
                          action=Action.ERROR, result="工具调用超时，请一会再试下哈", response="工具调用超时，请一会再试下哈"
                      )
  
@@ -109,7 +120,7 @@ index 5a18ea8..1938924 100644
                      return
  
                  # 上报工具调用结果
-@@ -233,7 +249,7 @@ async def process_intent_result(
+@@ -233,7 +253,7 @@ async def process_intent_result(
                      if result.action == Action.RESPONSE:  # 直接回复前端
                          text = result.response
                          if text is not None:
@@ -118,7 +129,7 @@ index 5a18ea8..1938924 100644
                      elif result.action == Action.REQLLM:  # 调用函数后再请求llm生成回复
                          text = result.result
                          if conn.intent_type == "embedding":
-@@ -247,7 +263,7 @@ async def process_intent_result(
+@@ -247,7 +267,7 @@ async def process_intent_result(
                                  conn.logger.bind(tag=TAG).error(f"工具结果生成失败: {type(error).__name__}")
                                  llm_result = None
                              if not conn.client_abort and conn.sentence_id == request_sentence_id:
@@ -127,7 +138,7 @@ index 5a18ea8..1938924 100644
                          else:
                              conn.dialogue.put(Message(role="tool", content=text))
                              try:
-@@ -258,14 +274,14 @@ async def process_intent_result(
+@@ -258,14 +278,14 @@ async def process_intent_result(
                              except Exception as e:
                                  conn.logger.bind(tag=TAG).error(f"LLM生成回复失败: {e}")
                                  llm_result = text
@@ -144,7 +155,7 @@ index 5a18ea8..1938924 100644
                      elif function_name != "play_music":
                          # For backward compatibility with original code
                          # 获取当前最新的文本索引
-@@ -273,7 +289,7 @@ async def process_intent_result(
+@@ -273,7 +293,7 @@ async def process_intent_result(
                          if text is None:
                              text = result.result
                          if text is not None:
@@ -153,16 +164,12 @@ index 5a18ea8..1938924 100644
  
              # 将函数执行放在线程池中
              conn.executor.submit(process_function_call)
-@@ -284,21 +300,25 @@ async def process_intent_result(
+@@ -284,21 +304,29 @@ async def process_intent_result(
          return False
  
  
 -def speak_txt(conn: "ConnectionHandler", text):
-+def speak_txt(conn: "ConnectionHandler", text, *, sentence_id=None, start_turn=True):
-+    if sentence_id is not None and (conn.client_abort or conn.sentence_id != sentence_id):
-+        return
-+    sentence_id = sentence_id or conn.sentence_id
-     # 记录文本到 sentence_id 映射
+-    # 记录文本到 sentence_id 映射
 -    conn.tts.store_tts_text(conn.sentence_id, text)
 -
 -    conn.tts.tts_text_queue.put(
@@ -170,8 +177,12 @@ index 5a18ea8..1938924 100644
 -            sentence_id=conn.sentence_id,
 -            sentence_type=SentenceType.FIRST,
 -            content_type=ContentType.ACTION,
-+    conn.tts.store_tts_text(sentence_id, text)
-+
++def speak_txt(conn: "ConnectionHandler", text, *, sentence_id=None, start_turn=True, parse_emotion=False):
++    if sentence_id is not None and (conn.client_abort or conn.sentence_id != sentence_id):
++        return
++    sentence_id = sentence_id or conn.sentence_id
++    if not parse_emotion:
++        conn.tts.store_tts_text(sentence_id, text)
 +    if start_turn:
 +        conn.tts.tts_text_queue.put(
 +            TTSMessageDTO(
@@ -182,7 +193,12 @@ index 5a18ea8..1938924 100644
          )
 -    )
 -    conn.tts.tts_one_sentence(conn, ContentType.TEXT, content_detail=text)
-+    conn.tts.tts_one_sentence(conn, ContentType.TEXT, content_detail=text, sentence_id=sentence_id)
++    if parse_emotion:
++        parser = EmotionStreamParser(enabled=(conn.features or {}).get("emoji", True))
++        text = conn._queue_emotional_tts_text(parser, text, sentence_id)
++        conn.tts.store_tts_text(sentence_id, text)
++    else:
++        conn.tts.tts_one_sentence(conn, ContentType.TEXT, content_detail=text, sentence_id=sentence_id)
      conn.tts.tts_text_queue.put(
          TTSMessageDTO(
 -            sentence_id=conn.sentence_id,
