@@ -122,7 +122,36 @@ class DeviceAutoBindTest {
     }
 
     @Test
+    void firstOtaBindsConfiguredIdWhenDisplayNameIsShared() throws Exception {
+        String displayName = "완바오(万宝)";
+        jdbc.update("UPDATE ai_agent SET agent_name=? WHERE id='temporary'", displayName);
+        jdbc.update("INSERT INTO ai_agent VALUES ('other-profile', 7, ?)", displayName);
+        autoBind = binder(devices, "temporary", TEMP);
+        when(params.getValue("server.mqtt_gateway", true)).thenReturn("mqtt.example.test:1883");
+        when(params.getValue("server.mqtt_signature_key", true)).thenReturn("test-signature-key");
+
+        JsonNode response = ota(request(), MAC);
+
+        assertEquals("mqtt.example.test:1883", response.at("/mqtt/endpoint").asText());
+        assertFalse(response.has("activation"));
+        assertEquals("temporary", jdbc.queryForObject("SELECT agent_id FROM ai_device", String.class));
+        assertEquals(displayName, jdbc.queryForObject("SELECT agent_name FROM ai_device_attribute", String.class));
+    }
+
+    @Test
+    void missingConfiguredIdRejectsFirstOtaEvenWhenNameMatches() throws Exception {
+        autoBind = binder(devices, "missing-id", TEMP);
+
+        JsonNode response = ota(request(), MAC);
+
+        assertTrue(response.has("error"));
+        assertFalse(response.has("websocket"));
+        assertEquals(0, countDevices());
+    }
+
+    @Test
     void reconnectPreservesManualFinalBindingAndAttributesEvenIfTemporaryAgentIsGone() throws Exception {
+        autoBind = binder(devices, "temporary", TEMP);
         ota(request(), MAC);
         jdbc.update("UPDATE ai_device SET agent_id='final', alias='正式设备', auto_update=1 WHERE id=?", MAC);
         jdbc.update("UPDATE ai_device_attribute SET agent_name='儿童-汉语' WHERE device_id=?", MAC);
@@ -298,7 +327,11 @@ class DeviceAutoBindTest {
     }
 
     private DeviceAutoBindService binder(DeviceDao deviceDao, String name) {
-        return new DeviceAutoBindService(deviceDao, agents, attributes, redis, transactions, name);
+        return binder(deviceDao, "", name);
+    }
+
+    private DeviceAutoBindService binder(DeviceDao deviceDao, String id, String name) {
+        return new DeviceAutoBindService(deviceDao, agents, attributes, redis, transactions, id, name);
     }
 
     private OTAController controller() {

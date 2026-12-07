@@ -31,21 +31,24 @@ public class DeviceAutoBindService {
     private final DeviceAttributeService attributes;
     private final RedisUtils redis;
     private final TransactionTemplate transactions;
+    private final String agentId;
     private final String agentName;
 
     public DeviceAutoBindService(DeviceDao devices, AgentDao agents, DeviceAttributeService attributes,
             RedisUtils redis, PlatformTransactionManager transactionManager,
+            @Value("${KSZ_OTA_AUTO_BIND_AGENT_ID:}") String agentId,
             @Value("${KSZ_OTA_AUTO_BIND_AGENT_NAME:}") String agentName) {
         this.devices = devices;
         this.agents = agents;
         this.attributes = attributes;
         this.redis = redis;
         this.transactions = new TransactionTemplate(transactionManager);
+        this.agentId = agentId.trim();
         this.agentName = agentName.trim();
     }
 
     public void bindIfAbsent(String deviceId, DeviceReportReqDTO request) {
-        if (StringUtils.isBlank(agentName)) {
+        if (agentId.isEmpty() && agentName.isEmpty()) {
             return;
         }
         if (deviceId == null) {
@@ -65,13 +68,7 @@ public class DeviceAutoBindService {
         if (StringUtils.isNotBlank(request.getDeviceId()) && !deviceId.equalsIgnoreCase(request.getDeviceId())) {
             throw new RenException("deviceId 与 Device-Id 请求头不一致");
         }
-        List<AgentEntity> matches = agents.selectList(new QueryWrapper<AgentEntity>()
-                .select("id", "user_id", "agent_name").eq("agent_name", agentName).last("LIMIT 2"));
-        if (matches.size() != 1 || matches.getFirst().getUserId() == null
-                || !agentName.equals(matches.getFirst().getAgentName())) {
-            throw new RenException("临时智能体不存在或名称不唯一，请检查自动绑定配置");
-        }
-        AgentEntity agent = matches.getFirst();
+        AgentEntity agent = resolveTargetAgent();
         Date now = new Date();
         DeviceEntity device = new DeviceEntity();
         device.setId(mac);
@@ -106,6 +103,24 @@ public class DeviceAutoBindService {
             redis.delete(RedisKeys.getAgentDeviceCountById(agent.getId()));
             log.info("设备首次 OTA 自动绑定: deviceId={}, agentId={}", mac, agent.getId());
         }
+    }
+
+    private AgentEntity resolveTargetAgent() {
+        QueryWrapper<AgentEntity> target = new QueryWrapper<AgentEntity>().select("id", "user_id", "agent_name");
+        if (!agentId.isEmpty()) {
+            AgentEntity agent = agents.selectOne(target.eq("id", agentId));
+            if (agent == null || agent.getUserId() == null) {
+                throw new RenException("首绑智能体 ID 不存在或没有所属账号，请检查自动绑定配置");
+            }
+            return agent;
+        }
+
+        List<AgentEntity> matches = agents.selectList(target.eq("agent_name", agentName).last("LIMIT 2"));
+        if (matches.size() != 1 || matches.getFirst().getUserId() == null
+                || !agentName.equals(matches.getFirst().getAgentName())) {
+            throw new RenException("临时智能体不存在或名称不唯一，请检查自动绑定配置");
+        }
+        return matches.getFirst();
     }
 
     private DeviceEntity findDevice(String mac) {
