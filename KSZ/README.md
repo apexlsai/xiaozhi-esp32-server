@@ -509,6 +509,10 @@ Body: beacon-abc-123
 
 兼容的通用接口仍可用：`GET /xiaozhi/device/attribute/{deviceId}` 与 `PUT /xiaozhi/device/attribute/{deviceId}/{attrKey}`。
 
+### 设备固件自动升级
+
+博物馆设备通过 HTTP `8002` 检查版本，管理端下发 HTTPS `8002` 固件下载地址。查看旧 4G 模组下载断连的诊断、上线配置和真机验收记录。[设备固件自动升级](docs/ota-upgrade.md)
+
 ### 首次 OTA 自动临时绑定
 
 在智控台打开目标智能体的角色配置，从页面 URL 取得 `agentId`，填入 `KSZ/.env`。配置 ID 后，同名或改名均按 ID 绑定。
