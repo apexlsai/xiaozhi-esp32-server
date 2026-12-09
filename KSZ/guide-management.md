@@ -39,6 +39,21 @@ docker compose --env-file .env --profile mqtt up -d --build xiaozhi-esp32-server
 
 管理端首次收到有效环境后固定设备归属。不同环境或缺失环境的元数据和运行态写入会在 `conflicts` 中逐设备返回原因并写入日志，保留原信息，同批其他设备继续处理。需要切换时，在管理页“设备管理”点击“迁移环境”，填写原因并确认，同时配置目标环境固件；保留资产、场馆与用途配置，新环境重新上报版本和运行态。此校验保护管理数据，接入仍沿用固件现有分流。
 
+## 共享设备名称
+
+升级导览后台并执行迁移后，在各小智环境复用 `KSZ_MANAGEMENT_API_URL`、`KSZ_MANAGEMENT_API_TOKEN` 和 `KSZ_DEVICE_ENVIRONMENT`。将 `KSZ_MANAGEMENT_ADMIN_URL` 设为浏览器可访问的导览后台入口，包含 `/admin/`。
+
+首次升级时，在每个小智环境用已有 MySQL 连接导出设备别名。使用 MySQL 客户端的 `--batch --raw --skip-column-names` 选项，并将查询结果通过标准输入交给 `python3 KSZ/scripts/import_device_names.py`。在运行脚本的环境中设置上述服务连接变量。
+
+```sql
+SELECT JSON_OBJECT('device_mac', mac_address, 'name', alias)
+FROM ai_device
+WHERE REPLACE(REPLACE(TRIM(mac_address), ':', ''), '-', '') REGEXP '^[0-9A-Fa-f]{12}$'
+ORDER BY id;
+```
+
+导入包含离线设备，以 MAC 和已登记的归属环境匹配。首次采用小智非空别名，空别名保留导览名称。脚本可重跑，已接管的名称保留当前值。完成后，用 KSZ Compose 重建小智管理网页和 API 的镜像。新关联设备在智控台首次加载时按同样规则初始化。
+
 ## 信标讲解规则
 
 扫描、上报/保活和讲解规则统一在 management 管理页“信标配置”，与其持久化目录中的 `config.toml` 双向同步。小智复用 `KSZ_MANAGEMENT_API_URL` 和服务令牌读取 `GET /beacon-config`，每 5 秒按版本热更新；管理端读取失败或返回无效数据时保留本进程最近有效配置，不延长设备授权租期。配置变化后立即批量刷新在线设备策略，设备下次上报时取得新版并重新确认；设备扫描/保活频率须由支持这些字段的固件实际应用。

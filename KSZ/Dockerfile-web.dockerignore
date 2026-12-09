@@ -14,6 +14,7 @@
 !KSZ/patches/random-joke-management.patch
 !KSZ/patches/qwen-tts-management.patch
 !KSZ/patches/mimo-voice-management.patch
+!KSZ/patches/shared-device-names.patch
 !KSZ/manager-api/
 !KSZ/manager-api/**
 !main/

@@ -32,6 +32,9 @@ RUN git apply --check /tmp/qwen-tts-management.patch && git apply /tmp/qwen-tts-
 COPY KSZ/patches/mimo-voice-management.patch /tmp/mimo-voice-management.patch
 RUN git apply --check /tmp/mimo-voice-management.patch && git apply /tmp/mimo-voice-management.patch
 
+COPY KSZ/patches/shared-device-names.patch /tmp/shared-device-names.patch
+RUN git apply --check /tmp/shared-device-names.patch && git apply /tmp/shared-device-names.patch
+
 FROM node:18 AS web-builder
 WORKDIR /app
 COPY --from=patched-source /source/main/manager-web/package*.json ./
