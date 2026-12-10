@@ -2,7 +2,10 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from ksz_prompt import CONSUMER_ROLE, DEFAULT_CONTEXT_TURNS, PROFILE_OPENING, trim_history, valid_context_turns
+from ksz_prompt import (
+    CONSUMER_ROLE, DEFAULT_CONTEXT_TURNS, NO_PROFILE_OPENING, PROFILE_OPENING,
+    trim_history, valid_context_turns,
+)
 
 
 def agent_owned(conn):
@@ -92,9 +95,10 @@ def request_messages(conn, messages, values, depth=0, kind=None):
         if isinstance(question, str) and external_museum_query(question, venue):
             values["ksz_external_museum"] = True
     if not owned:
-        if not (runtime or venue or mode == "consumer" or opening):
+        if not (runtime or venue or mode or getattr(conn, "ksz_opening_profile", None)):
             return messages
         messages = list(messages)
+        opening_rule = PROFILE_OPENING if opening else NO_PROFILE_OPENING
         assistant_name = values.get("assistant_name")
         system_index = next((i for i, message in enumerate(messages) if message["role"] == "system"), None)
         if system_index is not None:
@@ -106,20 +110,18 @@ def request_messages(conn, messages, values, depth=0, kind=None):
                     prompt = prepare_system_prompt(conn, "")
             messages[system_index] = {
                 **system, "content": venue_prompt(prompt, venue, mode, assistant_name=assistant_name)
-                + ("\n\n" + PROFILE_OPENING if opening else ""),
+                + "\n\n" + opening_rule,
             }
-        elif mode == "consumer":
+        else:
+            role = "" if mode == "consumer" else conn.config.get("prompt") or ""
+            prompt = venue_prompt(prepare_system_prompt(conn, role), venue, mode, assistant_name=assistant_name)
             messages.insert(0, {
-                "role": "system", "content": venue_prompt("", None, mode, assistant_name=assistant_name)
-                + ("\n\n" + PROFILE_OPENING if opening else ""),
+                "role": "system", "content": prompt + "\n\n" + opening_rule,
             })
-        elif opening:
-            messages.insert(0, {"role": "system", "content": PROFILE_OPENING})
         return messages
     trim_connection(conn)
     prompt_context = context(conn, values, kind=kind, depth=depth)
-    if opening:
-        prompt_context["turn"]["profile_opening"] = True
+    prompt_context["turn"]["profile_opening"] = opening
     limit = configured_context_turns(conn)
     if limit is not None:
         prompt_context["context_turns"] = limit

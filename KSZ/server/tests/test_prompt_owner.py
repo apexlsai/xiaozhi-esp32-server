@@ -9,7 +9,10 @@ from core.utils.dialogue import Dialogue, Message
 from ksz_guide.prompt import prepare_system_prompt
 from ksz_guide.prompt_owner import agent_owned, request_messages, trim_connection
 from ksz_guide import role_patch
-from ksz_prompt import CONSUMER_ROLE, PROFILE_OPENING, compile_messages, compile_system, validate_context
+from ksz_prompt import (
+    CONSUMER_ROLE, DIRECT_ANSWER_STYLE, NO_PROFILE_OPENING, PROFILE_OPENING,
+    compile_messages, compile_system, validate_context,
+)
 
 
 def connection(owner="agent"):
@@ -85,34 +88,50 @@ def test_internal_greeting_is_request_state_not_user_history():
 
 
 @pytest.mark.parametrize("owner", ["agent", "xiaozhi"])
-@pytest.mark.parametrize("target", ["青年-汉语", "儿童-日语"])
-def test_only_a_profile_change_grants_one_opening_across_reconnects(monkeypatch, owner, target):
+@pytest.mark.parametrize(("target", "personality"), [
+    ("青年-汉语", "语气平实，直接回答。"),
+    ("儿童-日语", "性格幽默风趣，遇到重复提问时可以轻松回应。"),
+])
+def test_only_a_profile_change_grants_one_opening_across_reconnects(monkeypatch, owner, target, personality):
     monkeypatch.setattr(role_patch, "_device_openings", role_patch.OrderedDict())
 
     def connect(name):
         conn = connection(owner)
+        conn.config["prompt"] = personality
         conn.device_attributes["agent_name"] = name
         role_patch.observe_opening_profile(conn)
         return conn
 
-    messages = [{"role": "system", "content": "Keep this role."},
-                {"role": "user", "content": "你好"}]
-
-    def system(conn, **options):
+    def system(conn, history=(), **options):
+        role = prepare_system_prompt(conn, conn.config["prompt"])
+        messages = [{"role": "system", "content": role}, *history, {"role": "user", "content": "你是谁？"}]
         values = {}
         wire = request_messages(conn, messages, values, **options)
-        return compile_system(values["ksz_prompt_context"]) if owner == "agent" else wire[0]["content"]
+        if owner == "agent":
+            wire = compile_messages(values["ksz_prompt_context"], wire)
+        assert wire[1:] == messages[1:]
+        assert DIRECT_ANSWER_STYLE in wire[0]["content"]
+        assert personality in wire[0]["content"]
+        return wire[0]["content"]
 
-    assert PROFILE_OPENING not in system(connect("儿童-汉语"))
-    assert PROFILE_OPENING not in system(connect("儿童-汉语-测试"))
+    assert NO_PROFILE_OPENING in system(connect("儿童-汉语"))
+    assert NO_PROFILE_OPENING in system(connect("儿童-汉语-测试"))
     old_conn = connect(target)
-    assert PROFILE_OPENING not in system(old_conn, kind="idle_greeting")
+    assert NO_PROFILE_OPENING in system(old_conn, kind="idle_greeting")
     conn = connect(target)
-    assert PROFILE_OPENING not in system(old_conn)
-    assert PROFILE_OPENING in system(conn)
+    assert NO_PROFILE_OPENING in system(old_conn)
+    granted = system(conn)
+    assert PROFILE_OPENING in granted and NO_PROFILE_OPENING not in granted
+    history = [
+        {"role": "user", "content": "你是谁呀？"},
+        {"role": "assistant", "content": "您好，我是小硕。很高兴为您服务，请问有什么可以帮您的吗？"},
+    ]
+    followup = system(conn, history)
+    assert NO_PROFILE_OPENING in followup and PROFILE_OPENING not in followup
+    assert history[-1]["content"] not in followup
     conn.dialogue.dialogue.clear()
-    assert PROFILE_OPENING not in system(conn)
-    assert PROFILE_OPENING not in system(connect(target))
+    assert NO_PROFILE_OPENING in system(conn)
+    assert NO_PROFILE_OPENING in system(connect(target), history)
 
 
 def test_context_uses_bound_agent_language_when_request_metadata_is_missing():
