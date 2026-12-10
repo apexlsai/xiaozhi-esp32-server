@@ -80,6 +80,9 @@ RUN git apply --check /tmp/profile-opening-server.patch && git apply /tmp/profil
 COPY KSZ/patches/mimo-streaming.patch /tmp/mimo-streaming.patch
 RUN git apply --check /tmp/mimo-streaming.patch && git apply /tmp/mimo-streaming.patch
 
+COPY KSZ/patches/vision-mcp-stream-turn.patch /tmp/vision-mcp-stream-turn.patch
+RUN git apply --check /tmp/vision-mcp-stream-turn.patch && git apply /tmp/vision-mcp-stream-turn.patch
+
 FROM ghcr.io/xinnan-tech/xiaozhi-esp32-server:server-base
 
 COPY main/xiaozhi-server/requirements.txt .
