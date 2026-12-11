@@ -565,7 +565,7 @@ docker compose -f KSZ/compose.yml logs -f --tail=100 xiaozhi-esp32-server-web | 
 
 ### 基站定位、数据库缓存与城市兜底
 
-小智使用设备实际上报的 `board.cell` 查询[探数基站接口](https://www.tanshuapi.com/market/detail-80)。密钥只配置在服务端 `KSZ/.env` 的 `KSZ_TANSHU_API_KEY`，不放入固件、提示词或日志。设置 `KSZ_CELL_LOCATION_ENABLED=1` 后重建管理端和 Python 服务端；默认关闭外部查询。配置项见 `.env.example`。
+小智使用设备实际的 `board.cell` 上报，向 `https://jiso.bbroot.com/api/cell/v1/index` 发送带 `mnc`、`lac` 和 `cellid` 的 GET 请求。在部署环境中设置 `KSZ_CELL_LOCATION_API_TOKEN`，管理端将它作为 `Authorization` 请求头的 Bearer 凭据。启用 `KSZ_CELL_LOCATION_ENABLED=1` 后构建并更新管理端。配置项见 `.env.example`。
 
 管理端启动时由 Liquibase 创建 `ksz_device_location` 和 `ksz_cell_location_cache`。前者按设备保存最新 cell 上报、定位模式及配置城市，后者按 MCC、MNC、接入制式、LAC 和 Cell ID 保存基站结果。多个设备连接同一基站时共用结果，服务重启和断线重连不触发重复外部查询。基站缓存默认30天，设备上报默认24小时有效；缓存过期才重查，基站变化先查对应缓存。数据库中的查询租约避免并发重复请求，失败默认60秒后重试。旧 Redis 上报在首次解析时可导入 MySQL，Redis 故障不影响已持久化的有效上报。
 

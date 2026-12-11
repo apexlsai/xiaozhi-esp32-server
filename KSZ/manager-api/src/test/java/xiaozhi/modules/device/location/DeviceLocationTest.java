@@ -5,6 +5,8 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpRequest;
 import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -24,7 +26,7 @@ class DeviceLocationTest {
             22.737858, 113.824730, 118);
     private CellLocationStore store;
     private DeviceCellService reports;
-    private TanshuCellClient client;
+    private CellLocationClient client;
     private DeviceLocationService service;
     private JdbcTemplate jdbc;
 
@@ -36,7 +38,7 @@ class DeviceLocationTest {
         jdbc = new JdbcTemplate(source);
         store = new CellLocationStore(jdbc);
         reports = mock(DeviceCellService.class);
-        client = mock(TanshuCellClient.class);
+        client = mock(CellLocationClient.class);
         when(client.lookup(any(), anyString())).thenReturn(GEO);
         service = service(true);
     }
@@ -146,15 +148,26 @@ class DeviceLocationTest {
     }
 
     @Test
+    void providerUsesBearerHeaderAndCellParameters() throws IOException {
+        CellKey key = CellKey.from(report(MAC, 88090510).cell());
+        HttpRequest request = CellLocationClient.lookupRequest(key, "test-token");
+        assertEquals("GET", request.method());
+        assertEquals(URI.create("https://jiso.bbroot.com/api/cell/v1/index?mnc=0&lac=10158&cellid=88090510"),
+                request.uri());
+        assertEquals("Bearer test-token", request.headers().firstValue("Authorization").orElseThrow());
+        assertThrows(IOException.class, () -> CellLocationClient.lookupRequest(key, "test\ntoken"));
+    }
+
+    @Test
     void providerParsesActualExampleAndRejectsBusinessErrorsAndBadCoordinates() throws Exception {
         String json = """
-                {"code":1,"data":{"lat":"22.737858","lng":"113.824730","radius":118,
+                {"code":1,"msg":"操作成功","data":{"lat":"22.737858","lng":"113.824730","radius":118,
                 "addr":"广东省深圳市宝安区沙井街道咸田路"}}
                 """;
-        assertEquals(GEO, TanshuCellClient.parse(json));
-        assertThrows(IOException.class, () -> TanshuCellClient.parse("{\"code\":10001}"));
-        assertThrows(IOException.class, () -> TanshuCellClient.parse(json.replace("22.737858", "NaN")));
-        assertThrows(IOException.class, () -> TanshuCellClient.parse(json.replace("113.824730", "181")));
+        assertEquals(GEO, CellLocationClient.parse(json));
+        assertThrows(IOException.class, () -> CellLocationClient.parse("{\"code\":10001}"));
+        assertThrows(IOException.class, () -> CellLocationClient.parse(json.replace("22.737858", "NaN")));
+        assertThrows(IOException.class, () -> CellLocationClient.parse(json.replace("113.824730", "181")));
     }
 
     @Test
