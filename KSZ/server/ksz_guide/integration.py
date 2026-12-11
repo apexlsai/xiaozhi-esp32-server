@@ -547,6 +547,8 @@ def vision_context(server, device_mac, values):
 
 
 def extend_vision_payload(payload, kwargs):
+    if payload.get("model") == "museum-guide-vision":
+        payload.pop("max_tokens", None)
     for key in ("ksz_prompt_context", "device_mode", "venue_id", "venue_context", "beacon_mac", "guide_policy_revision",
                 "device_location", "session_id", "image_id", "image_seq", "captured_at",
                 "agent_name", "assistant_name"):
