@@ -25,8 +25,9 @@ from .feedback import (
 )
 from .models import GuideError, mac_address
 from .device_volume import (
-    DEVICE_RETRY_TOOL, DEVICE_VOLUME_TOOL, device_control_hint, device_retry_message,
-    device_volume_hint, execute_volume_command, infer_volume_command, volume_command,
+    DEVICE_BRIGHTNESS_TOOL, DEVICE_RETRY_TOOL, DEVICE_SETTING_TOOLS, DEVICE_THEME_TOOL,
+    DEVICE_VOLUME_TOOL, brightness_command, device_control_hint, device_retry_message,
+    device_volume_hint, execute_device_setting, infer_volume_command, theme_command, volume_command,
 )
 from .idle_greeting import (
     cancel_idle_greeting, close_idle_greeting, greeting_session,
@@ -43,8 +44,8 @@ from .search_followup import edition_search_intent
 from .settings import GuideSettings
 from .vision import vision_message, vision_read_timeout
 from .intent_embedding import (
-    ONLINE_SEARCH_INTENTS, ONLINE_SEARCH_TOOLS, EmbeddingIntentClassifier, explicit_tool_name,
-    external_museum_query, is_greeting, normalize_intent_text, select_search_tool,
+    ONLINE_SEARCH_INTENTS, ONLINE_SEARCH_TOOLS, TOOL_NAMES, EmbeddingIntentClassifier, explicit_tool_name,
+    external_museum_query, is_greeting, normalize_intent_text, photo_without_capture, select_search_tool,
 )
 from .visual_context import (
     begin_visual_request, close_visual_context, finish_visual_request,
@@ -131,9 +132,19 @@ async def classify_embedding_intent(conn, text):
     intent_text = normalize_intent_text(text)
     if not intent_text:
         return None
-    if (volume := volume_command(intent_text)) is not None:
-        return json.dumps({"function_call": {"name": DEVICE_VOLUME_TOOL, "arguments": volume}})
-    if is_greeting(intent_text):
+    for tool_name, parse in (
+        (DEVICE_VOLUME_TOOL, volume_command),
+        (DEVICE_BRIGHTNESS_TOOL, brightness_command),
+        (DEVICE_THEME_TOOL, theme_command),
+    ):
+        if (arguments := parse(text)) is not None:
+            return json.dumps({"function_call": {"name": tool_name, "arguments": arguments}})
+    explicit = explicit_tool_name(intent_text)
+    if explicit in ("take_photo", "device_status"):
+        tool_name = TOOL_NAMES[explicit]
+        arguments = {"question": text} if explicit == "take_photo" else {}
+        return json.dumps({"function_call": {"name": tool_name, "arguments": arguments}}, ensure_ascii=False)
+    if is_greeting(intent_text) or (explicit is None and photo_without_capture(intent_text)):
         conn.ksz_route = "direct_answer"
         conn.ksz_route_version = 1
         conn.ksz_route_confidence = 1.0
@@ -145,10 +156,10 @@ async def classify_embedding_intent(conn, text):
             "function_call": {"name": "continue_chat", "arguments": "{}"},
         }, ensure_ascii=False)
     classifier = _embedding_classifier(conn)
-    if device_volume_hint(intent_text):
+    if explicit is None and device_volume_hint(intent_text):
         try:
             volume = (
-                await classifier.classify_device_volume(intent_text)
+                await classifier.classify_device_volume(text)
                 if classifier is not None and classifier.configured else None
             )
         except Exception as error:
@@ -156,7 +167,7 @@ async def classify_embedding_intent(conn, text):
                 f"设备意图 Embedding 失败，回退设备工具: {type(error).__name__}"
             )
             volume = None
-        volume = volume if volume is not None else infer_volume_command(intent_text)
+        volume = volume if volume is not None else infer_volume_command(text)
         if volume is not None:
             return json.dumps({
                 "function_call": {"name": DEVICE_VOLUME_TOOL, "arguments": volume},
@@ -165,14 +176,10 @@ async def classify_embedding_intent(conn, text):
         return json.dumps({
             "function_call": {"name": DEVICE_RETRY_TOOL, "arguments": {}},
         }, ensure_ascii=False)
-    if device_control_hint(intent_text):
-        conn.logger.bind(tag=__name__).info("设备控制意图未确认，提示用户重试")
-        return json.dumps({
-            "function_call": {"name": DEVICE_RETRY_TOOL, "arguments": {}},
-        }, ensure_ascii=False)
+    if explicit is None and device_control_hint(text):
+        return None
     runtime = runtime_for(conn)
     venue = runtime.context(conn.device_id).get("venue_context") if runtime else None
-    explicit = explicit_tool_name(intent_text)
     external = runtime and explicit is None and external_museum_query(intent_text, venue)
     explicit_search = explicit in ONLINE_SEARCH_INTENTS
     if not (external or explicit_search or (classifier is not None and classifier.configured)):

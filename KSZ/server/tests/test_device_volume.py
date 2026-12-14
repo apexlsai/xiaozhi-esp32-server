@@ -18,7 +18,7 @@ from test_guide_announcement import assistant_text, conn as chat_conn
 
 @pytest.mark.parametrize("text", [
     "不要提高音量", "不要把音量调到最大", "搜索音量调节教程", "音量越大越好吗",
-    "把亮度调到最高", "大一点", "你好",
+    "把亮度调到最高", "音量调到5.5%", "大一点", "你好",
 ])
 def test_volume_command_leaves_other_utterances_to_normal_routing(text):
     assert volume_command(text) is None
@@ -41,6 +41,10 @@ def test_intent_normalization_only_removes_edge_noise(text, expected):
     ("声音太小了", {"delta": 10}),
     ("声音有点小", {"delta": 10}),
     ("音量有点大", {"delta": -10}),
+    ("音量，调高二十", {"delta": 20}),
+    ("音量调到5,5%", None),
+    ("声量调低一点", {"delta": -10}),
+    ("音量调高到50%", {"volume": 50}),
 ])
 def test_volume_parser_normalizes_asr_variants(text, expected):
     assert infer_volume_command(text) == expected
@@ -134,11 +138,33 @@ async def test_device_retry_does_not_call_llm(chat_conn, monkeypatch):
     ("调到最小", 0, "音量已调到百分之0。"),
     ("音量调到最大，调到100%。", 100, "音量已调到百分之100。"),
     ("音量调到静音。", 0, "音量已调到百分之0。"),
+    ("请静音。", 0, "音量已调到百分之0。"),
+    ("音量调到60。", 60, "音量已调到百分之60。"),
     ("音量调到65。", 65, "暂时无法确认设备音量，请再试一次。"),
     ("把音量调到110。", None, "音量范围是 0 到 100。"),
 ])
 async def test_voice_volume_uses_device_mcp(chat_conn, monkeypatch, text, expected_volume, reply):
-    monkeypatch.setattr(integration, "_embedding_classifier", Mock(side_effect=AssertionError("volume reached embedding")))
+    status = "self.get_device_status"
+    setter = "self.audio_speaker.set_volume"
+    replies = {
+        status: {"audio_speaker": {"volume": 95}},
+        setter: {60: {"success": True}, 65: {"success": False}}.get(expected_volume, True),
+    }
+    requests = await voice_device_requests(chat_conn, monkeypatch, text, replies)
+
+    expected_requests = []
+    if "volume" not in volume_command(text):
+        expected_requests.append((status, {}))
+    if expected_volume is not None:
+        expected_requests.append((setter, {"volume": expected_volume}))
+    assert requests == expected_requests
+    assert assistant_text(chat_conn) == [reply]
+
+
+async def voice_device_requests(chat_conn, monkeypatch, text, replies):
+    monkeypatch.setattr(
+        integration, "_embedding_classifier", Mock(side_effect=AssertionError("device command reached embedding")),
+    )
     monkeypatch.setattr(intentHandler, "enqueue_tool_report", Mock())
     monkeypatch.setattr(intentHandler, "send_stt_message", AsyncMock())
     chat_conn.config = {
@@ -155,9 +181,7 @@ async def test_voice_volume_uses_device_mcp(chat_conn, monkeypatch, text, expect
     chat_conn.tts.tts_one_sentence = Mock()
     chat_conn.mcp_client = MCPClient()
     await chat_conn.mcp_client.set_ready(True)
-    setter = "self.audio_speaker.set_volume"
-    status = "self.get_device_status"
-    for tool in (status, setter):
+    for tool in replies:
         await chat_conn.mcp_client.add_tool({"name": tool, "description": "", "inputSchema": {}})
     chat_conn.func_handler = UnifiedToolHandler(chat_conn)
     requests = []
@@ -170,10 +194,7 @@ async def test_voice_volume_uses_device_mcp(chat_conn, monkeypatch, text, expect
         assert payload["method"] == "tools/call"
         params = payload["params"]
         requests.append((params["name"], params["arguments"]))
-        if params["name"] == status:
-            result = {"audio_speaker": {"volume": 95}}
-        else:
-            result = params["arguments"]["volume"] != 65
+        result = replies[params["name"]]
         await handle_mcp_message(chat_conn, chat_conn.mcp_client, {
             "id": payload["id"],
             "result": {"content": [{"type": "text", "text": json.dumps(result)}]},
@@ -185,12 +206,103 @@ async def test_voice_volume_uses_device_mcp(chat_conn, monkeypatch, text, expect
         await startToChat(chat_conn, text)
         await asyncio.wrap_future(executor.submit(lambda: None))
 
-    expected_requests = []
-    if volume_command(text).get("volume") is None:
-        expected_requests.append((status, {}))
-    if expected_volume is not None:
-        expected_requests.append((setter, {"volume": expected_volume}))
-    assert requests == expected_requests
-    assert assistant_text(chat_conn) == [reply]
     chat_conn.llm.response.assert_not_called()
     chat_conn.llm.response_with_functions.assert_not_called()
+    return requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text,read_status,brightness,reply", [
+    ("现在屏幕亮度是多少？", True, None, "当前屏幕亮度是百分之95。"),
+    ("你好，能不能，帮我把屏幕亮度调整到百分之五十。", False, 50, "屏幕亮度已调到百分之50。"),
+    ("把亮度调高到30%", False, 30, "屏幕亮度已调到百分之30。"),
+    ("调高亮度", True, 100, "屏幕亮度已调到百分之100。"),
+    ("把屏幕调暗一点", True, 85, "屏幕亮度已调到百分之85。"),
+    ("屏幕太亮了", True, 85, "屏幕亮度已调到百分之85。"),
+    ("把亮度调到最高", False, 100, "屏幕亮度已调到百分之100。"),
+    ("屏幕亮度调到110%", False, None, "屏幕亮度范围是 0 到 100。"),
+])
+async def test_voice_brightness_uses_device_mcp(chat_conn, monkeypatch, text, read_status, brightness, reply):
+    status = "self.get_device_status"
+    setter = "self.screen.set_brightness"
+    requests = await voice_device_requests(
+        chat_conn, monkeypatch, text, {status: {"screen": {"brightness": 95}}, setter: True},
+    )
+
+    expected_requests = [(status, {})] if read_status else []
+    if brightness is not None:
+        expected_requests.append((setter, {"brightness": brightness}))
+    assert requests == expected_requests
+    assert assistant_text(chat_conn) == [reply]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setter_reply", [None, False])
+async def test_voice_brightness_requires_a_successful_device_reply(chat_conn, monkeypatch, setter_reply):
+    setter = "self.screen.set_brightness"
+    replies = {} if setter_reply is None else {setter: setter_reply}
+    requests = await voice_device_requests(chat_conn, monkeypatch, "亮度调到50%", replies)
+
+    assert requests == ([(setter, {"brightness": 50})] if replies else [])
+    assert assistant_text(chat_conn) == ["暂时无法确认屏幕亮度，请再试一次。"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text,tool,arguments,device_reply,spoken_reply", [
+    ("把屏幕主题切换成深色模式", "self.screen.set_theme", {"theme": "dark"}, True, "屏幕主题已切换。"),
+    ("屏幕主题换成浅色", "self.screen.set_theme", {"theme": "light"}, False, "暂时无法确认屏幕主题，请再试一次。"),
+    (
+        "请拍照，识别眼前的展品。", "self.camera.take_photo", {"question": "请拍照，识别眼前的展品。"},
+        {"success": True, "response": "眼前是一件青铜器。"}, "眼前是一件青铜器。",
+    ),
+])
+async def test_voice_theme_and_photo_use_the_advertised_mcp_tool(
+    chat_conn, monkeypatch, text, tool, arguments, device_reply, spoken_reply,
+):
+    requests = await voice_device_requests(chat_conn, monkeypatch, text, {tool: device_reply})
+
+    assert requests == [(tool, arguments)]
+    assert assistant_text(chat_conn) == [spoken_reply]
+
+
+@pytest.mark.asyncio
+async def test_photo_embedding_uses_question_parameter(monkeypatch):
+    classifier = EmbeddingIntentClassifier({"base_url": "https://embedding.test"})
+    monkeypatch.setattr(classifier, "_references_ready", AsyncMock(return_value={"take_photo": [1.0, 0.0]}))
+    monkeypatch.setattr(classifier, "_embed", AsyncMock(return_value=[[1.0, 0.0]]))
+    text = "看看眼前的展品"
+    result = await classifier.classify(text, {"self_camera_take_photo"})
+    assert result["function_call"] == {"name": "self_camera_take_photo", "arguments": {"question": text}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["把屏幕关掉", "不要调高亮度"])
+async def test_device_controls_without_a_direct_match_fall_back(chat_conn, monkeypatch, text):
+    monkeypatch.setattr(integration, "_embedding_classifier", lambda conn: None)
+    chat_conn.intent_type = "embedding"
+    chat_conn.cmd_exit = []
+    chat_conn.config = {"enable_wakeup_words_response_cache": False}
+
+    assert not await intentHandler.handle_user_intent(chat_conn, text)
+    assert chat_conn.ksz_embedding_use_tools is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["拍照教程", "拍照看看，不要拍了"])
+async def test_photo_inquiries_and_cancellations_do_not_offer_camera(chat_conn, monkeypatch, text):
+    monkeypatch.setattr(integration, "_embedding_classifier", Mock(side_effect=AssertionError("photo control reached embedding")))
+    chat_conn.intent_type = "embedding"
+    chat_conn.cmd_exit = []
+    chat_conn.config = {"enable_wakeup_words_response_cache": False}
+
+    assert not await intentHandler.handle_user_intent(chat_conn, text)
+    assert chat_conn.ksz_embedding_use_tools is False
+
+
+@pytest.mark.asyncio
+async def test_battery_query_uses_device_status(chat_conn, monkeypatch):
+    monkeypatch.setattr(integration, "_embedding_classifier", Mock(side_effect=AssertionError("status reached embedding")))
+
+    result = json.loads(await integration.classify_embedding_intent(chat_conn, "设备电量还剩多少？"))
+
+    assert result["function_call"] == {"name": "self_get_device_status", "arguments": {}}
