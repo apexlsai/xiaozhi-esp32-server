@@ -220,7 +220,9 @@ async def voice_device_requests(chat_conn, monkeypatch, text, replies):
     ("把屏幕调暗一点", True, 85, "屏幕亮度已调到百分之85。"),
     ("屏幕太亮了", True, 85, "屏幕亮度已调到百分之85。"),
     ("把亮度调到最高", False, 100, "屏幕亮度已调到百分之100。"),
-    ("屏幕亮度调到110%", False, None, "屏幕亮度范围是 0 到 100。"),
+    ("把亮度调到最低", False, 10, "屏幕亮度已调到百分之10。"),
+    ("屏幕亮度调到5%", False, 10, "屏幕亮度已调到百分之10。"),
+    ("屏幕亮度调到110%", False, None, "屏幕亮度范围是 10 到 100。"),
 ])
 async def test_voice_brightness_uses_device_mcp(chat_conn, monkeypatch, text, read_status, brightness, reply):
     status = "self.get_device_status"
@@ -245,6 +247,18 @@ async def test_voice_brightness_requires_a_successful_device_reply(chat_conn, mo
 
     assert requests == ([(setter, {"brightness": 50})] if replies else [])
     assert assistant_text(chat_conn) == ["暂时无法确认屏幕亮度，请再试一次。"]
+
+
+@pytest.mark.asyncio
+async def test_voice_brightness_delta_never_goes_below_ten(chat_conn, monkeypatch):
+    status = "self.get_device_status"
+    setter = "self.screen.set_brightness"
+    requests = await voice_device_requests(
+        chat_conn, monkeypatch, "把屏幕调暗一点",
+        {status: {"screen": {"brightness": 15}}, setter: True},
+    )
+
+    assert requests == [(status, {}), (setter, {"brightness": 10})]
 
 
 @pytest.mark.asyncio

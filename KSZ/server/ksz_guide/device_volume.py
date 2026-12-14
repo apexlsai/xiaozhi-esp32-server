@@ -17,6 +17,7 @@ GET_STATUS = "self_get_device_status"
 SET_VOLUME = "self_audio_speaker_set_volume"
 SET_BRIGHTNESS = "self_screen_set_brightness"
 SET_THEME = "self_screen_set_theme"
+BRIGHTNESS_MIN = 10
 
 _VOLUME = r"(?:音量|声音|声量)"
 _SCREEN = r"(?:屏幕|显示屏)"
@@ -41,7 +42,10 @@ _POLITE = re.compile(
 _QUESTION = r"(?:是|有)?(?:百分之)?(?:多少|多大|几格|几档|几)(?:了|呢)?"
 _LIMITS = {"最大": 100, "最高": 100, "最小": 0, "最低": 0}
 _VOLUME_LIMITS = {**_LIMITS, "静音": 0}
-_BRIGHTNESS_LIMITS = {**_LIMITS, "最亮": 100, "最暗": 0}
+_BRIGHTNESS_LIMITS = {
+    "最大": 100, "最高": 100, "最小": BRIGHTNESS_MIN, "最低": BRIGHTNESS_MIN,
+    "最亮": 100, "最暗": BRIGHTNESS_MIN,
+}
 _UP = ("调大", "调高", "提高", "增大", "加大", "增加", "放大", "开大")
 _DOWN = ("调小", "调低", "降低", "减小", "减少", "放小", "关小")
 _CHANGE = "|".join(_UP + _DOWN)
@@ -86,19 +90,19 @@ _VOLUME_REPLIES = {
 _BRIGHTNESS_REPLIES = {
     "zh-CN": (
         "当前屏幕亮度是百分之{value}。", "屏幕亮度已调到百分之{value}。",
-        "屏幕亮度范围是 0 到 100。", "暂时无法确认屏幕亮度，请再试一次。",
+        "屏幕亮度范围是 10 到 100。", "暂时无法确认屏幕亮度，请再试一次。",
     ),
     "en": (
         "The screen brightness is {value} percent.", "Screen brightness set to {value} percent.",
-        "Brightness must be between 0 and 100.", "I couldn't confirm the screen brightness. Please try again.",
+        "Brightness must be between 10 and 100.", "I couldn't confirm the screen brightness. Please try again.",
     ),
     "ja": (
         "現在の画面の明るさは{value}パーセントです。", "画面の明るさを{value}パーセントに設定しました。",
-        "明るさは0から100の間で指定してください。", "画面の明るさを確認できませんでした。もう一度お試しください。",
+        "明るさは10から100の間で指定してください。", "画面の明るさを確認できませんでした。もう一度お試しください。",
     ),
     "ko": (
         "현재 화면 밝기는 {value}퍼센트입니다.", "화면 밝기를 {value}퍼센트로 설정했습니다.",
-        "밝기는 0부터 100까지 설정할 수 있습니다.", "화면 밝기를 확인할 수 없습니다. 다시 시도해 주세요.",
+        "밝기는 10부터 100까지 설정할 수 있습니다.", "화면 밝기를 확인할 수 없습니다. 다시 시도해 주세요.",
     ),
 }
 
@@ -297,8 +301,10 @@ async def execute_device_setting(conn, tool_name, command, sentence_id, timeout)
                 return unavailable
         elif field in command:
             value = command[field]
-            if type(value) is not int or not 0 <= value <= 100:
+            minimum = BRIGHTNESS_MIN if tool_name == DEVICE_BRIGHTNESS_TOOL else 0
+            if type(value) is not int or value > 100 or value < 0:
                 return range_reply
+            value = max(minimum, value)
         else:
             status = await call(GET_STATUS, {})
             value = status[section][field]
@@ -306,7 +312,8 @@ async def execute_device_setting(conn, tool_name, command, sentence_id, timeout)
                 raise ValueError("Invalid device status")
             if "delta" not in command:
                 return status_reply.format(value=value)
-            value = max(0, min(100, value + command["delta"]))
+            minimum = BRIGHTNESS_MIN if tool_name == DEVICE_BRIGHTNESS_TOOL else 0
+            value = max(minimum, min(100, value + command["delta"]))
         if not is_current():
             return None
         result = await call(setter, {field: value})
