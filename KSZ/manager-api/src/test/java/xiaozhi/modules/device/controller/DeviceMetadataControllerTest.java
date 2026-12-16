@@ -42,6 +42,7 @@ class DeviceMetadataControllerTest {
         DeviceEntity device = new DeviceEntity();
         device.setMacAddress("aa:bb:cc:dd:ee:ff");
         device.setBoard("ksz-traveler");
+        device.setFirmwareName("guide-production");
         device.setAppVersion("1.3.2");
         device.setUserId(7L);
         device.setAgentId("private-agent");
@@ -52,6 +53,7 @@ class DeviceMetadataControllerTest {
                 .andExpect(jsonPath("$.code").value(0))
                 .andExpect(jsonPath("$.data[0].device_mac").value("AA:BB:CC:DD:EE:FF"))
                 .andExpect(jsonPath("$.data[0].model").value("ksz-traveler"))
+                .andExpect(jsonPath("$.data[0].firmware_name").value("guide-production"))
                 .andExpect(jsonPath("$.data[0].firmware_version").value("1.3.2"))
                 .andExpect(jsonPath("$.data[0].userId").doesNotExist())
                 .andExpect(jsonPath("$.data[0].agentId").doesNotExist());

@@ -27,7 +27,8 @@ from .models import GuideError, mac_address
 from .device_volume import (
     DEVICE_BRIGHTNESS_TOOL, DEVICE_RETRY_TOOL, DEVICE_SETTING_TOOLS, DEVICE_THEME_TOOL,
     DEVICE_VOLUME_TOOL, brightness_command, device_control_hint, device_retry_message,
-    device_volume_hint, execute_device_setting, infer_volume_command, theme_command, volume_command,
+    device_volume_hint, execute_device_setting, how_to_adjust_device, infer_volume_command,
+    theme_command, volume_command,
 )
 from .idle_greeting import (
     cancel_idle_greeting, close_idle_greeting, greeting_session,
@@ -144,7 +145,9 @@ async def classify_embedding_intent(conn, text):
         tool_name = TOOL_NAMES[explicit]
         arguments = {"question": text} if explicit == "take_photo" else {}
         return json.dumps({"function_call": {"name": tool_name, "arguments": arguments}}, ensure_ascii=False)
-    if is_greeting(intent_text) or (explicit is None and photo_without_capture(intent_text)):
+    if is_greeting(intent_text) or (
+        explicit is None and (photo_without_capture(intent_text) or how_to_adjust_device(intent_text))
+    ):
         conn.ksz_route = "direct_answer"
         conn.ksz_route_version = 1
         conn.ksz_route_confidence = 1.0
@@ -518,9 +521,20 @@ def filter_context(conn, values):
     values.pop("device_location", None)
     if location is not None:
         values["device_location"] = location
+    result = validated_context(runtime, conn.device_id, values) if runtime is not None else values
+    result.pop("device_model", None)
+    model_name = getattr(getattr(conn, "llm", None), "model_name", "")
+    presence = runtime or runtime_for(conn, guide_only=False)
+    lookup_model = getattr(presence.client, "device_model", None) if presence is not None else None
+    if callable(lookup_model) and isinstance(model_name, str) and model_name.startswith("museum-guide-"):
+        try:
+            model = lookup_model(conn.device_id)
+        except GuideError:
+            model = None
+        if model:
+            result["device_model"] = model
     if runtime is None:
-        return values
-    result = validated_context(runtime, conn.device_id, values)
+        return result
     for key in ("ksz_route", "ksz_route_version", "ksz_route_confidence", "ksz_route_margin"):
         value = getattr(conn, key, None)
         if value is not None:

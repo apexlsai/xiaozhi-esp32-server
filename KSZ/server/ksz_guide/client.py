@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import time
 from collections import OrderedDict
 from urllib.parse import quote
@@ -25,6 +26,7 @@ class ManagementClient:
         self.wall_clock = wall_clock
         self.session = session
         self.policies = OrderedDict()
+        self.device_models = OrderedDict()
         self.catalogs = OrderedDict()
         self.wire_catalogs = OrderedDict()
         self.resolutions = OrderedDict()
@@ -119,6 +121,10 @@ class ManagementClient:
         if missing:
             await asyncio.gather(*(self._fetch_policy(mac) for mac in missing))
 
+    def device_model(self, mac):
+        cached = self.device_models.get(mac_address(mac))
+        return cached[0] if cached and cached[1] > self.clock() else None
+
     async def sync_metadata(self, macs):
         if not self.metadata_config or not macs:
             return
@@ -128,14 +134,56 @@ class ManagementClient:
                 batch = macs[start:start + 100]
                 try:
                     metadata = await fetch_device_metadata(self.metadata_config, batch)
-                    devices = [{"device_mac": mac, "environment": self.environment, **metadata[mac]}
-                               for mac in batch if mac in metadata]
-                    if devices:
+                    if self.environment in {"museum", "showroom"} and metadata:
+                        try:
+                            await self._sync_device_models(metadata)
+                        except GuideError as error:
+                            if str(error) != "management_http_404":
+                                raise
+                        else:
+                            for mac in batch:
+                                if mac not in metadata:
+                                    self.device_models.pop(mac, None)
+                            continue
+                    for mac in batch:
+                        self.device_models.pop(mac, None)
+                    if metadata:
+                        devices = [
+                            {"device_mac": mac, "environment": self.environment,
+                             **{key: fields[key] for key in ("model", "firmware_version") if key in fields}}
+                            for mac, fields in metadata.items()
+                        ]
                         result = await self._request("POST", "/devices/sync", json={"devices": devices})
                         for conflict in result.get("conflicts", []):
                             log.warning("Device metadata environment conflict: %s", conflict)
                 except GuideError as error:
                     log.warning("Device metadata synchronization unavailable; retrying: %s", error)
+
+    async def _sync_device_models(self, metadata):
+        result = await self._request("POST", "/devices/firmware-sync", json={
+            "environment": self.environment,
+            "devices": [
+                {"device_mac": mac, "board_type": fields.get("model"),
+                 "firmware_name": fields.get("firmware_name"),
+                 "firmware_version": fields.get("firmware_version")}
+                for mac, fields in metadata.items()
+            ],
+        })
+        models = result.get("models")
+        if not isinstance(models, dict) or models.keys() != metadata.keys() or any(
+            value is not None and (
+                not isinstance(value, str) or len(value) > 100
+                or not re.fullmatch(r"[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*", value)
+            )
+            for value in models.values()
+        ):
+            raise GuideError("invalid_device_models")
+        expiry = self.clock() + 60
+        for mac, value in models.items():
+            if value:
+                self._store(self.device_models, mac, (value, expiry), 10000)
+            else:
+                self.device_models.pop(mac, None)
 
     async def _fetch_policy(self, mac, metadata=None):
         async def fetch():

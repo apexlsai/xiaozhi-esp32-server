@@ -66,7 +66,7 @@ class DeviceAutoBindTest {
                 CREATE TABLE ai_device (
                     id VARCHAR(32) PRIMARY KEY, user_id BIGINT, mac_address VARCHAR(50),
                     last_connected_at TIMESTAMP, auto_update INT, board VARCHAR(50), alias VARCHAR(64),
-                    agent_id VARCHAR(32), app_version VARCHAR(20), sort INT DEFAULT 0,
+                    agent_id VARCHAR(32), app_version VARCHAR(20), firmware_name VARCHAR(100), sort INT DEFAULT 0,
                     creator BIGINT, create_date TIMESTAMP, updater BIGINT, update_date TIMESTAMP)
                 """);
         jdbc.execute("CREATE TABLE ai_device_attribute (device_id VARCHAR(50) PRIMARY KEY, agent_name VARCHAR(64))");
@@ -114,11 +114,29 @@ class DeviceAutoBindTest {
         assertEquals(7L, device.get("CREATOR"));
         assertEquals("1.0.0", device.get("APP_VERSION"));
         assertEquals("ksz-traveler", device.get("BOARD"));
+        assertEquals("guide-production", device.get("FIRMWARE_NAME"));
         assertEquals(0, device.get("AUTO_UPDATE"));
         assertEquals(TEMP, jdbc.queryForObject("SELECT agent_name FROM ai_device_attribute", String.class));
         assertEquals(200, controller().activateDevice(MAC, null).getStatusCode().value());
         verify(redis).delete(RedisKeys.getAgentDeviceCountById("temporary"));
         verify(service, never()).buildActivation(any(), any());
+    }
+
+    @Test
+    void backfillsFirmwareOnlyForTheRecordedBoardWithoutRebinding() throws Exception {
+        jdbc.update("INSERT INTO ai_device(id,mac_address,user_id,agent_id,board) VALUES (?,?,7,'manual','ksz-traveler')",
+                MAC, MAC);
+        DeviceReportReqDTO report = request();
+        report.getBoard().setType("different-board");
+        ota(report, MAC);
+        assertNull(jdbc.queryForObject("SELECT firmware_name FROM ai_device", String.class));
+
+        ota(request(), MAC);
+        report.getBoard().setType("ksz-traveler");
+        report.getBoard().setName("different-firmware");
+        ota(report, MAC);
+        assertEquals("guide-production", jdbc.queryForObject("SELECT firmware_name FROM ai_device", String.class));
+        assertEquals("manual", jdbc.queryForObject("SELECT agent_id FROM ai_device", String.class));
     }
 
     @Test
@@ -356,6 +374,7 @@ class DeviceAutoBindTest {
         request.setApplication(application);
         DeviceReportReqDTO.BoardInfo board = new DeviceReportReqDTO.BoardInfo();
         board.setType("ksz-traveler");
+        board.setName("guide-production");
         request.setBoard(board);
         return request;
     }

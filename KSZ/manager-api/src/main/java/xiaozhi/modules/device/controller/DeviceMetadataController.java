@@ -34,6 +34,7 @@ public class DeviceMetadataController {
     public record Metadata(
             @JsonProperty("device_mac") String deviceMac,
             String model,
+            @JsonProperty("firmware_name") String firmwareName,
             @JsonProperty("firmware_version") String firmwareVersion) {
     }
 
@@ -42,10 +43,11 @@ public class DeviceMetadataController {
         List<String> macs = request.deviceIds().stream().map(value -> value.toLowerCase(Locale.ROOT))
                 .distinct().toList();
         List<Metadata> result = devices.selectList(new LambdaQueryWrapper<DeviceEntity>()
-                .select(DeviceEntity::getMacAddress, DeviceEntity::getBoard, DeviceEntity::getAppVersion)
+                .select(DeviceEntity::getMacAddress, DeviceEntity::getBoard,
+                        DeviceEntity::getFirmwareName, DeviceEntity::getAppVersion)
                 .in(DeviceEntity::getMacAddress, macs)).stream()
                 .map(device -> new Metadata(device.getMacAddress().toUpperCase(Locale.ROOT),
-                        device.getBoard(), device.getAppVersion()))
+                        device.getBoard(), device.getFirmwareName(), device.getAppVersion()))
                 .toList();
         return new Result<List<Metadata>>().ok(result);
     }

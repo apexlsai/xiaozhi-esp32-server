@@ -211,6 +211,17 @@ def theme_command(text):
     return None
 
 
+def how_to_adjust_device(text):
+    if re.search(r"亮度|背光|音量|声音|屏幕主题|深色模式", text):
+        return bool(re.search(r"(?:怎么|怎样|如何).{0,9}(?:调|改|设置|切换)|"
+                              r"(?:调节|调整|设置|切换).{0,10}(?:的方法|的步骤|教程)", text))
+    return bool(re.search(
+        r"\bhow (?:do i|can i|to)\s+(?:adjust|change|set)\b.{0,30}\b(?:brightness|volume|theme)\b"
+        r"|(?:音量|明るさ|テーマ).{0,18}(?:方法|どう)|(?:볼륨|음량|밝기|테마).{0,18}(?:방법|어떻게)",
+        text, re.IGNORECASE,
+    ))
+
+
 def device_volume_hint(text):
     command = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text or ""))
     if _VOLUME_NEGATED.search(command) or _VOLUME_EXCLUDED.search(command):

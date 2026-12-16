@@ -1,0 +1,22 @@
+--- a/core/providers/tools/device_mcp/mcp_handler.py
++++ b/core/providers/tools/device_mcp/mcp_handler.py
+@@ -361,10 +361,18 @@
+             raise ValueError(f"参数处理失败: {str(e)}")
+         raise e
+ 
++    actual_name = mcp_client.name_mapping.get(tool_name, tool_name)
++    if sanitize_tool_name(actual_name) == "self_screen_set_brightness":
++        from ksz_guide.device_volume import BRIGHTNESS_MIN
++
++        brightness = arguments.get("brightness")
++        if type(brightness) is not int or not 0 <= brightness <= 100:
++            raise ValueError("亮度必须是 0 到 100 的整数")
++        arguments = {**arguments, "brightness": max(BRIGHTNESS_MIN, brightness)}
++
+     tool_call_id = await mcp_client.get_next_id()
+     result_future = asyncio.Future()
+     await mcp_client.register_call_result_future(tool_call_id, result_future)
+-    actual_name = mcp_client.name_mapping.get(tool_name, tool_name)
+     payload = {
+         "jsonrpc": "2.0",
+         "id": tool_call_id,

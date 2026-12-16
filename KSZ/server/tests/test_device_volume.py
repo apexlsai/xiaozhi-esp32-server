@@ -8,12 +8,40 @@ import pytest
 
 from core.handle import intentHandler
 from core.handle.receiveAudioHandle import startToChat
-from core.providers.tools.device_mcp.mcp_handler import MCPClient, handle_mcp_message
+from core.providers.tools.device_mcp.mcp_handler import MCPClient, call_mcp_tool, handle_mcp_message
 from core.providers.tools.unified_tool_handler import UnifiedToolHandler
 from ksz_guide import integration
 from ksz_guide.device_volume import device_control_hint, device_volume_hint, infer_volume_command, volume_command
 from ksz_guide.intent_embedding import EmbeddingIntentClassifier, normalize_intent_text
 from test_guide_announcement import assistant_text, conn as chat_conn
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["我应该怎么调亮度？", "音量怎么调？", "这台设备如何切换深色模式？"])
+async def test_explicit_device_how_to_goes_to_chat(text):
+    conn = SimpleNamespace()
+    route = json.loads(await integration.classify_embedding_intent(conn, text))
+    assert route["function_call"]["name"] == "continue_chat"
+    assert conn.ksz_route == "direct_answer"
+
+
+@pytest.mark.asyncio
+async def test_direct_mcp_brightness_call_is_clamped_before_sending(monkeypatch):
+    client = MCPClient()
+    await client.set_ready(True)
+    await client.add_tool({"name": "self.screen.set_brightness"})
+
+    async def send(connection, payload):
+        assert payload["params"]["name"] == "self.screen.set_brightness"
+        assert payload["params"]["arguments"] == {"brightness": 10}
+        client.call_results[payload["id"]].set_result({"content": [{"text": "ok"}]})
+
+    monkeypatch.setattr("core.providers.tools.device_mcp.mcp_handler.send_mcp_message", send)
+    value = {"brightness": 2}
+    result = await call_mcp_tool(None, client, "self_screen_set_brightness", value)
+    assert result == "ok" and value == {"brightness": 2}
+    with pytest.raises(ValueError):
+        await call_mcp_tool(None, client, "self_screen_set_brightness", {"brightness": True})
 
 
 @pytest.mark.parametrize("text", [

@@ -28,12 +28,12 @@ async def fetch_device_metadata(config, macs):
             if mac not in requested or mac in result:
                 raise GuideError("metadata_identity_mismatch")
             metadata = {}
-            for field in ("model", "firmware_version"):
+            for field in ("model", "firmware_name", "firmware_version"):
                 value = item.get(field)
                 if value is not None:
                     if not isinstance(value, str) or len(value) > 100:
                         raise GuideError("invalid_device_metadata")
-                    if value.strip():
+                    if value.strip().isprintable():
                         metadata[field] = value.strip()
             result[mac] = metadata
         return result

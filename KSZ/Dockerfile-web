@@ -35,6 +35,9 @@ RUN git apply --check /tmp/mimo-voice-management.patch && git apply /tmp/mimo-vo
 COPY KSZ/patches/shared-device-names.patch /tmp/shared-device-names.patch
 RUN git apply --check /tmp/shared-device-names.patch && git apply /tmp/shared-device-names.patch
 
+COPY KSZ/patches/device-firmware-name.patch /tmp/device-firmware-name.patch
+RUN git apply --check /tmp/device-firmware-name.patch && git apply /tmp/device-firmware-name.patch
+
 FROM node:18 AS web-builder
 WORKDIR /app
 COPY --from=patched-source /source/main/manager-web/package*.json ./

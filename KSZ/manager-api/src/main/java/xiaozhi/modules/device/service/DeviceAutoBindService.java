@@ -6,12 +6,15 @@ import java.util.Locale;
 
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 
 import lombok.extern.slf4j.Slf4j;
 import xiaozhi.common.exception.RenException;
@@ -48,18 +51,27 @@ public class DeviceAutoBindService {
     }
 
     public void bindIfAbsent(String deviceId, DeviceReportReqDTO request) {
-        if (agentId.isEmpty() && agentName.isEmpty()) {
+        boolean autoBindEnabled = !agentId.isEmpty() || !agentName.isEmpty();
+        if (!autoBindEnabled && (deviceId == null || firmwareName(request) == null)) {
             return;
         }
         if (deviceId == null) {
             throw new RenException("Invalid device ID");
         }
         String mac = deviceId.toLowerCase(Locale.ROOT);
-        if (findDevice(mac) != null) {
+        if (!deviceId.matches("(?i)([0-9a-f]{2}[:-]){5}[0-9a-f]{2}")) {
+            if (autoBindEnabled) {
+                throw new RenException("Invalid device ID");
+            }
             return;
         }
-        if (!deviceId.matches("(?i)([0-9a-f]{2}[:-]){5}[0-9a-f]{2}")) {
-            throw new RenException("Invalid device ID");
+        DeviceEntity existing = findDevice(mac);
+        if (existing != null) {
+            backfillFirmware(existing, request);
+            return;
+        }
+        if (!autoBindEnabled) {
+            return;
         }
         if (request == null || request.getApplication() == null
                 || StringUtils.isBlank(request.getApplication().getVersion())) {
@@ -82,6 +94,9 @@ public class DeviceAutoBindService {
         device.setLastConnectedAt(now);
         device.setAppVersion(request.getApplication().getVersion());
         device.setBoard(request.getBoard() == null ? null : request.getBoard().getType());
+        if (device.getBoard() != null && !device.getBoard().isBlank()) {
+            device.setFirmwareName(firmwareName(request));
+        }
         device.setAutoUpdate(0);
         boolean created;
         try {
@@ -123,7 +138,37 @@ public class DeviceAutoBindService {
         return matches.getFirst();
     }
 
+    private void backfillFirmware(DeviceEntity device, DeviceReportReqDTO request) {
+        String name = firmwareName(request);
+        if (name == null || device.getFirmwareName() != null
+                || StringUtils.isBlank(device.getBoard())
+                || !device.getBoard().strip().equals(StringUtils.trimToEmpty(request.getBoard().getType()))
+                || StringUtils.isNotBlank(request.getDeviceId())
+                        && !device.getMacAddress().equalsIgnoreCase(request.getDeviceId())) {
+            return;
+        }
+        try {
+            devices.update(null, new LambdaUpdateWrapper<DeviceEntity>()
+                    .set(DeviceEntity::getFirmwareName, name)
+                    .eq(DeviceEntity::getId, device.getId())
+                    .eq(DeviceEntity::getBoard, device.getBoard())
+                    .isNull(DeviceEntity::getFirmwareName));
+        } catch (DataAccessException error) {
+            log.warn("补录设备固件名失败: deviceId={}", device.getMacAddress());
+        }
+    }
+
+    private static String firmwareName(DeviceReportReqDTO request) {
+        String name = request == null || request.getBoard() == null
+                ? null : StringUtils.trimToNull(request.getBoard().getName());
+        return name != null && name.length() <= 100 && name.chars().noneMatch(Character::isISOControl)
+                ? name : null;
+    }
+
     private DeviceEntity findDevice(String mac) {
-        return devices.selectOne(new QueryWrapper<DeviceEntity>().select("id").eq("mac_address", mac));
+        return devices.selectOne(new LambdaQueryWrapper<DeviceEntity>()
+                .select(DeviceEntity::getId, DeviceEntity::getMacAddress,
+                        DeviceEntity::getBoard, DeviceEntity::getFirmwareName)
+                .eq(DeviceEntity::getMacAddress, mac));
     }
 }
