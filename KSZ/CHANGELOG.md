@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 修复
+
+- 播放音乐走 Embedding 明确路由（播放/放歌/放音乐/点歌名）；`function_call` 下补齐 TTS FIRST/LAST，避免只入队文件导致卡住。
+
 ## [0.2.2]
 
 - 同机部署 dev 时可使用独立的 Compose 项目、开发端口和 Redis 卷，复用 Manage 与 RAG。智控台可通过 `apexlsai.com:28002` 的 HTTP 或 HTTPS 入口直连。

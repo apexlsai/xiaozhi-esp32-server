@@ -76,9 +76,14 @@ DEFAULT_EXAMPLES = {
     ],
     "play_music": [
         "播放一首音乐",
+        "播放音乐",
+        "放音乐",
+        "放歌",
+        "播放歌曲",
         "放点音乐",
         "来一首轻松的歌",
         "我想听歌",
+        "播放歌曲廉颇老矣尚能饭否",
     ],
     "movie_search": [
         "最近有什么好看的电影",
@@ -204,7 +209,14 @@ _SEARCH_COMMAND = (
     r"(?:联网|上网|网页|网络)(?:搜索|查询|检索|搜|查)|搜索|搜一搜|搜一下|搜下|检索)"
     r"(?:一下|一搜|一查|下)?"
 )
-_MUSIC_COMMAND = r"(?:播放(?:一首)?|放(?:一首|点)|来一首|来首|(?:我想)?听(?:一首|点|歌|音乐))"
+_MUSIC_COMMAND = (
+    r"(?:(?:请|帮我|给我)?播放(?:一[首支]|点)?(?:歌曲|音乐|歌)?"
+    r"|(?:请|帮我|给我)?放(?:一[首支]|点)?(?:歌曲|音乐|歌)"
+    r"|来(?:一[首支]|点)(?:歌曲|音乐|歌)"
+    r"|(?:我想)?听(?:一[首支]|点)?(?:歌曲|音乐|歌))"
+)
+_MUSIC_FILLER = re.compile(r"^(?:歌曲|音乐|歌)?[《「『]?|[》」』]$")
+_MUSIC_EMPTY = {"", "音乐", "歌", "歌曲", "去", "吧", "呀", "啊", "一下"}
 _PHOTO_COMMAND = re.compile(
     r"(?:(?:小智|你好|您好|请|你|能不能|可以|麻烦|帮我|给我|现在|先|再)[，,\s]*)*"
     r"(?:拍(?:(?:一张|张|个)?照(?:片)?|摄|一下|下)|照相|重拍|重新拍)(?:一下|吧|好吗|可以吗)?"
@@ -238,8 +250,9 @@ def extract_search_query(text):
 
 
 def extract_music_query(text):
-    query = re.sub(_SEARCH_PREFIX + _MUSIC_COMMAND, "", text).strip(" ，,。.!！？?")
-    return "random" if query in {"", "音乐", "歌", "歌曲"} else query
+    query = re.sub(_SEARCH_PREFIX + _MUSIC_COMMAND, "", text)
+    query = _MUSIC_FILLER.sub("", query).strip(" ，,。.!！？?《》\"'")
+    return "random" if query in _MUSIC_EMPTY else query
 
 
 def photo_without_capture(text):
