@@ -88,6 +88,10 @@
 - 设备元数据批量接口受 `server.secret` 保护，从 OTA 已落库的型号和固件版本读取；认证连接后及在线每30秒同步 management，MQTT 待机设备同样适用，失败保留版本并重试。
 - 新增 `KSZ_DEVICE_ENVIRONMENT` 服务端环境标识，普通实例为 `museum`、展厅为 `showroom`；元数据和运行态由服务端标记环境，与首次注册缓存独立，配套 management 冲突保护、版本展示及管理员迁移。
 
+## [0.2.1]
+
+0.2.1 公测版。
+
 ## [0.2.0]
 
 与小智、Agent、管理后端和 RAG 统一发布 0.2.0，作为当前较稳定的生产部署基线。
@@ -294,7 +298,8 @@
 
 - `202607101600.sql` 尚未登记到 `db.changelog-master.yaml`；已有环境执行该迁移前必须备份数据库。
 
-[Unreleased]: https://github.com/apexlsai/xiaozhi-esp32-server/compare/ksz/v0.2.0...HEAD
+[Unreleased]: https://github.com/apexlsai/xiaozhi-esp32-server/compare/ksz/v0.2.1...HEAD
+[0.2.1]: https://github.com/apexlsai/xiaozhi-esp32-server/compare/ksz/v0.2.0...ksz/v0.2.1
 [0.2.0]: https://github.com/apexlsai/xiaozhi-esp32-server/compare/ksz/v0.1.2...ksz/v0.2.0
 [0.1.2]: https://github.com/apexlsai/xiaozhi-esp32-server/releases/tag/v0.1.2
 [0.1.1]: https://github.com/apexlsai/xiaozhi-esp32-server/releases/tag/ksz/v0.1.1
