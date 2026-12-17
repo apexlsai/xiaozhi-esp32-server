@@ -1,4 +1,4 @@
-from ksz_guide.intent_embedding import extract_music_query, explicit_tool_name
+from ksz_guide.intent_embedding import extract_music_query, explicit_tool_name, llm_tool_definitions
 
 
 def test_play_music_commands_are_explicit():
@@ -15,3 +15,14 @@ def test_music_query_keeps_song_title_or_random():
     assert extract_music_query("播放歌曲。") == "random"
     assert extract_music_query("播放歌曲《廉颇老矣，尚能饭否》。") == "廉颇老矣，尚能饭否"
     assert extract_music_query("播放廉颇老矣尚能饭否") == "廉颇老矣尚能饭否"
+
+
+def test_llm_does_not_receive_play_music():
+    tools = [
+        {"function": {"name": "play_music"}},
+        {"function": {"name": "get_weather"}},
+        {"function": {"name": "yuanbao_search"}},
+    ]
+    assert [item["function"]["name"] for item in llm_tool_definitions(tools)] == [
+        "get_weather", "yuanbao_search",
+    ]

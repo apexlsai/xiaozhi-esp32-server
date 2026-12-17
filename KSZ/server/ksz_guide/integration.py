@@ -46,7 +46,8 @@ from .settings import GuideSettings
 from .vision import vision_message, vision_read_timeout
 from .intent_embedding import (
     ONLINE_SEARCH_INTENTS, ONLINE_SEARCH_TOOLS, TOOL_NAMES, EmbeddingIntentClassifier, device_button_question,
-    explicit_tool_name, external_museum_query, is_greeting, normalize_intent_text, photo_without_capture, select_search_tool,
+    explicit_tool_name, external_museum_query, is_greeting, llm_tool_definitions, normalize_intent_text,
+    photo_without_capture, select_search_tool,
 )
 from .visual_context import (
     begin_visual_request, close_visual_context, finish_visual_request,
@@ -604,14 +605,22 @@ def track_chat(function):
             conn.client_abort = False
             if resume_fixed_chat(conn, args[0] if args else kwargs.get("query")):
                 return True
-        with thinking_scope():
-            if runtime_for(conn) is None:
-                return function(conn, *args, **kwargs)
-            with chat_lock:
-                conn.guide_chat_count = getattr(conn, "guide_chat_count", 0) + 1
-            try:
-                return function(conn, *args, **kwargs)
-            finally:
+        handler = getattr(conn, "func_handler", None)
+        original = getattr(handler, "get_functions", None) if handler else None
+        if callable(original):
+            handler.get_functions = lambda: llm_tool_definitions(original())
+        try:
+            with thinking_scope():
+                if runtime_for(conn) is None:
+                    return function(conn, *args, **kwargs)
                 with chat_lock:
-                    conn.guide_chat_count -= 1
+                    conn.guide_chat_count = getattr(conn, "guide_chat_count", 0) + 1
+                try:
+                    return function(conn, *args, **kwargs)
+                finally:
+                    with chat_lock:
+                        conn.guide_chat_count -= 1
+        finally:
+            if callable(original):
+                handler.get_functions = original
     return tracked

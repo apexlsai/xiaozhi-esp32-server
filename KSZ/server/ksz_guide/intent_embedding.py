@@ -255,6 +255,16 @@ def extract_music_query(text):
     return "random" if query in _MUSIC_EMPTY else query
 
 
+_LLM_HIDDEN_TOOLS = frozenset({"play_music"})
+
+
+def llm_tool_definitions(functions):
+    return [
+        item for item in functions or []
+        if (item.get("function") or {}).get("name") not in _LLM_HIDDEN_TOOLS
+    ]
+
+
 def photo_without_capture(text):
     return bool(_PHOTO_WITHOUT_CAPTURE.search(text))
 
