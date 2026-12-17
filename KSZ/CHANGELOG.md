@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.2.2]
+
 - 同机部署 dev 时可使用独立的 Compose 项目、开发端口和 Redis 卷，复用 Manage 与 RAG。智控台可通过 `apexlsai.com:28002` 的 HTTP 或 HTTPS 入口直连。
 - 小智设备别名与导览后台共享名称，设备操作增加直达对应导览资产的「管理」入口。
 
