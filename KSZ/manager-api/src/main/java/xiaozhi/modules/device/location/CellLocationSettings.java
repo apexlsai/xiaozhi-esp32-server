@@ -6,7 +6,7 @@ import org.springframework.stereotype.Component;
 @Component
 public record CellLocationSettings(
         @Value("${KSZ_CELL_LOCATION_ENABLED:false}") boolean enabled,
-        @Value("${KSZ_TANSHU_API_KEY:}") String apiKey,
+        @Value("${KSZ_CELL_LOCATION_API_TOKEN:}") String apiToken,
         @Value("${KSZ_CELL_LOCATION_CACHE_SECONDS:2592000}") long cacheSeconds,
         @Value("${KSZ_CELL_LOCATION_RETRY_SECONDS:60}") long retrySeconds,
         @Value("${KSZ_CELL_REPORT_MAX_AGE_SECONDS:86400}") long reportMaxAgeSeconds,

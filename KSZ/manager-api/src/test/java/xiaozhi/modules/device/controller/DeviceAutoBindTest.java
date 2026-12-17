@@ -66,7 +66,7 @@ class DeviceAutoBindTest {
                 CREATE TABLE ai_device (
                     id VARCHAR(32) PRIMARY KEY, user_id BIGINT, mac_address VARCHAR(50),
                     last_connected_at TIMESTAMP, auto_update INT, board VARCHAR(50), alias VARCHAR(64),
-                    agent_id VARCHAR(32), app_version VARCHAR(20), sort INT DEFAULT 0,
+                    agent_id VARCHAR(32), app_version VARCHAR(20), firmware_name VARCHAR(100), sort INT DEFAULT 0,
                     creator BIGINT, create_date TIMESTAMP, updater BIGINT, update_date TIMESTAMP)
                 """);
         jdbc.execute("CREATE TABLE ai_device_attribute (device_id VARCHAR(50) PRIMARY KEY, agent_name VARCHAR(64))");
@@ -114,6 +114,7 @@ class DeviceAutoBindTest {
         assertEquals(7L, device.get("CREATOR"));
         assertEquals("1.0.0", device.get("APP_VERSION"));
         assertEquals("ksz-traveler", device.get("BOARD"));
+        assertEquals("guide-production", device.get("FIRMWARE_NAME"));
         assertEquals(0, device.get("AUTO_UPDATE"));
         assertEquals(TEMP, jdbc.queryForObject("SELECT agent_name FROM ai_device_attribute", String.class));
         assertEquals(200, controller().activateDevice(MAC, null).getStatusCode().value());
@@ -122,7 +123,81 @@ class DeviceAutoBindTest {
     }
 
     @Test
+    void backfillsFirmwareOnlyForTheRecordedBoardWithoutRebinding() throws Exception {
+        jdbc.update("INSERT INTO ai_device(id,mac_address,user_id,agent_id,board) VALUES (?,?,7,'manual','ksz-traveler')",
+                MAC, MAC);
+        DeviceReportReqDTO report = request();
+        report.getBoard().setType("different-board");
+        ota(report, MAC);
+        assertNull(jdbc.queryForObject("SELECT firmware_name FROM ai_device", String.class));
+
+        ota(request(), MAC);
+        report.getBoard().setType("ksz-traveler");
+        report.getBoard().setName("different-firmware");
+        ota(report, MAC);
+        assertEquals("guide-production", jdbc.queryForObject("SELECT firmware_name FROM ai_device", String.class));
+        assertEquals("manual", jdbc.queryForObject("SELECT agent_id FROM ai_device", String.class));
+    }
+
+    @Test
+    void devOtaUpdatesOnlySimulatorMetadataWithoutRebinding() throws Exception {
+        jdbc.update("INSERT INTO ai_device(id,mac_address,user_id,agent_id,board,app_version) VALUES (?,?,7,'manual','museum-guide-web-device','1.0.0')",
+                MAC, MAC);
+        DeviceReportReqDTO report = request();
+        report.getApplication().setName("museum-guide-simulator");
+        report.getApplication().setIdfVersion("web");
+        report.getApplication().setVersion("0.1.4.16");
+        report.getBoard().setName("museum-guide-simulator");
+        report.getBoard().setType("museum-guide-simulator-v0.1.4-16-g25ee634");
+        report.setChipModelName("Browser");
+        report.setMacAddress(MAC);
+
+        ota(report, MAC);
+        assertEquals("museum-guide-web-device", jdbc.queryForObject("SELECT board FROM ai_device", String.class));
+        autoBind = new DeviceAutoBindService(devices, agents, attributes, redis, transactions, "", "", true);
+        assertTrue(ota(report, MAC).has("websocket"));
+        assertEquals(report.getBoard().getType(), jdbc.queryForObject("SELECT board FROM ai_device", String.class));
+        assertEquals("museum-guide-simulator", jdbc.queryForObject("SELECT firmware_name FROM ai_device", String.class));
+        assertEquals("0.1.4.16", jdbc.queryForObject("SELECT app_version FROM ai_device", String.class));
+        assertEquals("manual", jdbc.queryForObject("SELECT agent_id FROM ai_device", String.class));
+        assertEquals(1, countDevices());
+
+        jdbc.update("UPDATE ai_device SET board='ksz-traveler', firmware_name='guide-production'");
+        ota(report, MAC);
+        assertEquals("ksz-traveler", jdbc.queryForObject("SELECT board FROM ai_device", String.class));
+    }
+
+    @Test
+    void firstOtaBindsConfiguredIdWhenDisplayNameIsShared() throws Exception {
+        String displayName = "완바오(万宝)";
+        jdbc.update("UPDATE ai_agent SET agent_name=? WHERE id='temporary'", displayName);
+        jdbc.update("INSERT INTO ai_agent VALUES ('other-profile', 7, ?)", displayName);
+        autoBind = binder(devices, "temporary", TEMP);
+        when(params.getValue("server.mqtt_gateway", true)).thenReturn("mqtt.example.test:1883");
+        when(params.getValue("server.mqtt_signature_key", true)).thenReturn("test-signature-key");
+
+        JsonNode response = ota(request(), MAC);
+
+        assertEquals("mqtt.example.test:1883", response.at("/mqtt/endpoint").asText());
+        assertFalse(response.has("activation"));
+        assertEquals("temporary", jdbc.queryForObject("SELECT agent_id FROM ai_device", String.class));
+        assertEquals(displayName, jdbc.queryForObject("SELECT agent_name FROM ai_device_attribute", String.class));
+    }
+
+    @Test
+    void missingConfiguredIdRejectsFirstOtaEvenWhenNameMatches() throws Exception {
+        autoBind = binder(devices, "missing-id", TEMP);
+
+        JsonNode response = ota(request(), MAC);
+
+        assertTrue(response.has("error"));
+        assertFalse(response.has("websocket"));
+        assertEquals(0, countDevices());
+    }
+
+    @Test
     void reconnectPreservesManualFinalBindingAndAttributesEvenIfTemporaryAgentIsGone() throws Exception {
+        autoBind = binder(devices, "temporary", TEMP);
         ota(request(), MAC);
         jdbc.update("UPDATE ai_device SET agent_id='final', alias='正式设备', auto_update=1 WHERE id=?", MAC);
         jdbc.update("UPDATE ai_device_attribute SET agent_name='儿童-汉语' WHERE device_id=?", MAC);
@@ -298,7 +373,11 @@ class DeviceAutoBindTest {
     }
 
     private DeviceAutoBindService binder(DeviceDao deviceDao, String name) {
-        return new DeviceAutoBindService(deviceDao, agents, attributes, redis, transactions, name);
+        return binder(deviceDao, "", name);
+    }
+
+    private DeviceAutoBindService binder(DeviceDao deviceDao, String id, String name) {
+        return new DeviceAutoBindService(deviceDao, agents, attributes, redis, transactions, id, name, false);
     }
 
     private OTAController controller() {
@@ -323,6 +402,7 @@ class DeviceAutoBindTest {
         request.setApplication(application);
         DeviceReportReqDTO.BoardInfo board = new DeviceReportReqDTO.BoardInfo();
         board.setType("ksz-traveler");
+        board.setName("guide-production");
         request.setBoard(board);
         return request;
     }

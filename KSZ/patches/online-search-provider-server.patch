@@ -89,7 +89,7 @@ index 5a18ea8..6363659 100644
 @@ -193,9 +199,23 @@ async def process_intent_result(
  
              request_sentence_id = conn.sentence_id
-             is_volume = function_name == getattr(guide, "DEVICE_VOLUME_TOOL", None)
+             is_device_setting = function_name in getattr(guide, "DEVICE_SETTING_TOOLS", ())
 +            is_search = function_name in getattr(guide, "ONLINE_SEARCH_TOOLS", ())
 +            search_feedback = is_search and guide.queue_search_feedback(
 +                conn, function_name, tool_input, request_sentence_id, start_turn=True
@@ -102,12 +102,12 @@ index 5a18ea8..6363659 100644
 +                        start_turn=not search_feedback, parse_emotion=True,
 +                    )
 +                else:
-+                    speak_txt(conn, text)
++                    speak_txt(conn, text, sentence_id=request_sentence_id)
 +
              # 使用executor执行函数调用和结果处理
              def process_function_call():
--                if is_volume and (conn.client_abort or conn.sentence_id != request_sentence_id):
-+                if (is_volume or is_search) and (conn.client_abort or conn.sentence_id != request_sentence_id):
+-                if is_device_setting and (conn.client_abort or conn.sentence_id != request_sentence_id):
++                if (is_device_setting or is_search) and (conn.client_abort or conn.sentence_id != request_sentence_id):
                      return
                  conn.dialogue.put(Message(role="user", content=original_text))
                  
@@ -115,8 +115,8 @@ index 5a18ea8..6363659 100644
                          action=Action.ERROR, result="工具调用超时，请一会再试下哈", response="工具调用超时，请一会再试下哈"
                      )
  
--                if is_volume and (conn.client_abort or conn.sentence_id != request_sentence_id):
-+                if (is_volume or is_search) and (conn.client_abort or conn.sentence_id != request_sentence_id):
+-                if is_device_setting and (conn.client_abort or conn.sentence_id != request_sentence_id):
++                if (is_device_setting or is_search) and (conn.client_abort or conn.sentence_id != request_sentence_id):
                      return
  
                  # 上报工具调用结果

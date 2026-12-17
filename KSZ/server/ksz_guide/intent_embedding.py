@@ -6,7 +6,7 @@ import unicodedata
 
 import httpx
 
-from .device_volume import infer_volume_command
+from .device_volume import GET_STATUS, infer_volume_command
 
 
 def normalize_intent_text(text):
@@ -127,6 +127,7 @@ ONLINE_SEARCH_INTENTS = {*ONLINE_SEARCH_TOOLS, "movie_search", "nearby_search"}
 TOOL_NAMES = {
     "weather": "get_weather",
     "take_photo": "self_camera_take_photo",
+    "device_status": GET_STATUS,
     "play_music": "play_music",
     "random_joke": "random_joke",
 }
@@ -143,6 +144,7 @@ _GREETING_WORDS = frozenset({
 _GREETING_PREFIXES = ("你好", "您好", "嗨", "哈喽", "嘿", "hello", "hi", "hey")
 _GREETING_ACTIONS = re.compile(
     r"打开|关闭|开灯|关灯|设置|调高|调低|调到|控制|查询|搜索|天气|播放|亮度|音量|拍照|讲解|介绍|继续|暂停|"
+    r"屏幕|背光|主题|静音|电量|"
     r"turn\s*on|turn\s*off|set\s|search|weather|volume|brightness|photo|play",
     re.IGNORECASE,
 )
@@ -203,6 +205,29 @@ _SEARCH_COMMAND = (
     r"(?:一下|一搜|一查|下)?"
 )
 _MUSIC_COMMAND = r"(?:播放(?:一首)?|放(?:一首|点)|来一首|来首|(?:我想)?听(?:一首|点|歌|音乐))"
+_PHOTO_COMMAND = re.compile(
+    r"(?:(?:小智|你好|您好|请|你|能不能|可以|麻烦|帮我|给我|现在|先|再)[，,\s]*)*"
+    r"(?:拍(?:(?:一张|张|个)?照(?:片)?|摄|一下|下)|照相|重拍|重新拍)(?:一下|吧|好吗|可以吗)?"
+    r"(?:[，,\s]*(?:看看|看一下|看一看|识别|分析|描述|告诉我).*)?"
+    r"|(?:please\s*)?(?:take|capture|snap)\s*(?:a\s*)?(?:photograph|photo|picture)"
+    r"(?:\s*of\s*.+|\s*(?:and|to)\s*(?:describe|identify|tell\s*me|show\s*me).+)?",
+    re.IGNORECASE,
+)
+_PHOTO_WITHOUT_CAPTURE = re.compile(
+    r"(?:不要|不用|别|禁止)(?:再)?拍|(?:怎么|如何|为什么)(?:拍照|拍摄|照相)"
+    r"|(?:拍照|拍摄|照相)(?:的)?(?:功能|教程|技巧|参数|怎么|如何)"
+)
+_BUTTON_QUESTION = re.compile(
+    r"(?:哪(?:一?[个颗]|种)?(?:颜色的?)?|什么颜色的?)(?:按钮|按键|键)"
+    r"|(?:拍照|快门|语音|麦克风)(?:按钮|按键|键)(?:在哪|在什么位置|是哪个)"
+)
+_VOICE_OR_CAMERA = re.compile(r"说话|对话|聊天|语音|录音|麦克风|拍照|拍摄|照相|快门|相机")
+_DEVICE_STATUS_QUERY = re.compile(
+    r"(?:(?:请|帮我|麻烦|给我)\s*)*"
+    r"(?:(?:查看|查询|查一下|查|告诉我)(?:一下)?(?:当前|现在)?"
+    r"(?:设备状态|本机状态|电量|电池状态|网络状态)"
+    r"|(?:设备|本机|电池|现在|当前)*(?:电量|电池)(?:还剩|还有|剩余|是|有)?(?:多少|几格|百分之几)(?:了|呢)?)"
+)
 
 
 def extract_search_query(text):
@@ -217,9 +242,21 @@ def extract_music_query(text):
     return "random" if query in {"", "音乐", "歌", "歌曲"} else query
 
 
+def photo_without_capture(text):
+    return bool(_PHOTO_WITHOUT_CAPTURE.search(text))
+
+
+def device_button_question(text):
+    return bool(_BUTTON_QUESTION.search(text) and _VOICE_OR_CAMERA.search(text))
+
+
 def explicit_tool_name(text):
     if re.match(_SEARCH_PREFIX + _SEARCH_COMMAND, text, flags=re.IGNORECASE):
         return "yuanbao_search"
+    if _PHOTO_COMMAND.fullmatch(text.strip(" ，,。.!！？?")) and not photo_without_capture(text):
+        return "take_photo"
+    if _DEVICE_STATUS_QUERY.fullmatch(text.strip(" ，,。.!！？?")):
+        return "device_status"
     if re.search(r"天气|气温|降雨|下雨|天气预报", text):
         return "weather"
     if re.match(_SEARCH_PREFIX + _MUSIC_COMMAND, text) and not re.search(r"讲解|导览|电影|视频", text):
@@ -479,7 +516,11 @@ class EmbeddingIntentClassifier:
             arguments["lang"] = language
         elif name == "play_music":
             arguments["song_name"] = extract_music_query(text)
-        elif name != "random_joke":
+        elif name == "take_photo":
+            if photo_without_capture(text):
+                return None
+            arguments["question"] = text
+        elif name not in {"device_status", "random_joke"}:
             arguments["query"] = extract_search_query(text)
         if name == "nearby_search":
             return {"function_call": {"name": tool_name, "arguments": arguments}, "nearby": True}

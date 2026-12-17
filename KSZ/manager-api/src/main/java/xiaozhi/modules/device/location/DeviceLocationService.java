@@ -14,7 +14,7 @@ public class DeviceLocationService {
     private final CellLocationStore store;
     private final DeviceCellService reports;
     private final CellLocationSettings settings;
-    private final TanshuCellClient client;
+    private final CellLocationClient client;
 
     public DeviceGeo resolve(String deviceId) {
         long now = System.currentTimeMillis();
@@ -57,7 +57,7 @@ public class DeviceLocationService {
         if (cached != null && cached.geo() != null && cached.expiresAt() > now) {
             return located(cached, report);
         }
-        if (settings.apiKey().isBlank()) {
+        if (settings.apiToken().isBlank()) {
             return fallback(city, false, true, "missing_api_key", now, 0);
         }
         if (!store.claim(key.value(), now)) {
@@ -66,7 +66,7 @@ public class DeviceLocationService {
                     cached == null ? now + 15000 : cached.retryAfter());
         }
         try {
-            CellGeo geo = client.lookup(key, settings.apiKey());
+            CellGeo geo = client.lookup(key, settings.apiToken());
             long fetched = System.currentTimeMillis();
             long expires = fetched + settings.cacheSeconds() * 1000L;
             store.success(key.value(), geo, fetched, expires);

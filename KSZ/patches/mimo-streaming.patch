@@ -35,10 +35,10 @@ index 145b5d6..c817e1f 100644
          # 使用链接的sample_rate
          wav_bytes = opus_datas_to_wav_bytes(tts_result, sample_rate=conn.sample_rate)
 diff --git a/core/providers/tts/mimo.py b/core/providers/tts/mimo.py
-index 2264f4d..0452f1e 100644
+index 2264f4d..3b7c54e 100644
 --- a/core/providers/tts/mimo.py
 +++ b/core/providers/tts/mimo.py
-@@ -1,77 +1,208 @@
+@@ -1,77 +1,213 @@
 +import asyncio
  import base64
 +import hashlib
@@ -92,8 +92,13 @@ index 2264f4d..0452f1e 100644
 +        self.voice = voice or config.get("voice") or "mimo_default"
 +        self.audio_file_type = config.get("format") or "wav"
 +        self.style = description or (config.get("style") or "").strip()
-+        self.volume_gain = 1.0
-+        self._apply_percentage_params(config)
++        try:
++            volume = float(config.get("volume", 50))
++        except (TypeError, ValueError, OverflowError):
++            volume = 50
++        self.volume_gain = volume / 50 if 0 <= volume <= 100 else 1.0
++        if config.get("ttsVolume") is not None:
++            self._apply_percentage_params(config)
          self.emotion_style_enabled = str(
              config.get("emotion_style_enabled", False)
          ).lower() in ("true", "1", "yes")

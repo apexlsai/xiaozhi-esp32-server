@@ -1,0 +1,9 @@
+--- a/main/manager-api/src/main/java/xiaozhi/modules/device/service/impl/DeviceServiceImpl.java
++++ b/main/manager-api/src/main/java/xiaozhi/modules/device/service/impl/DeviceServiceImpl.java
+@@ -507,5 +507,5 @@
+         if (ota != null) {
+             // 如果设备没有版本信息，或者OTA版本比设备版本新，则返回下载地址
+-            if (compareVersions(ota.getVersion(), currentVersion) > 0) {
++            if (StringUtils.isNotBlank(ota.getFirmwarePath()) && compareVersions(ota.getVersion(), currentVersion) > 0) {
+                 String otaUrl = sysParamsService.getValue(Constant.SERVER_OTA, true);
+                 if (StringUtils.isBlank(otaUrl) || otaUrl.equals("null")) {

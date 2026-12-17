@@ -5,11 +5,11 @@ import httpx
 import pytest
 
 from ksz_guide.client import ManagementClient
-from ksz_guide.integration import create_runtime
+from ksz_guide.integration import create_runtime, filter_context
 from ksz_guide.metadata import fetch_device_metadata
 from ksz_guide.models import GuideError
-from test_guide import DEVICE, policy_data
-from test_presence import batch, setup
+from test_guide import DEVICE, Clock
+from test_presence import Connection, batch, setup
 
 
 def metadata_response(monkeypatch, data, *, status=200):
@@ -25,10 +25,13 @@ def metadata_response(monkeypatch, data, *, status=200):
 @pytest.mark.asyncio
 async def test_metadata_reads_ota_fields_and_never_accepts_environment_from_device(monkeypatch):
     post = metadata_response(monkeypatch, {"code": 0, "data": [{
-        "device_mac": DEVICE.lower(), "model": "p4", "firmware_version": "1.3.2", "environment": "fake",
+        "device_mac": DEVICE.lower(), "model": "p4", "firmware_name": " guide-production ",
+        "firmware_version": "1.3.2", "environment": "fake",
     }]})
     result = await fetch_device_metadata({"url": "http://manager/", "secret": "server-secret"}, [DEVICE])
-    assert result == {DEVICE: {"model": "p4", "firmware_version": "1.3.2"}}
+    assert result == {DEVICE: {
+        "model": "p4", "firmware_name": "guide-production", "firmware_version": "1.3.2",
+    }}
     assert post.call_args.kwargs["headers"] == {"Authorization": "Bearer server-secret"}
     assert post.call_args.kwargs["json"] == {"deviceIds": [DEVICE]}
 
@@ -53,14 +56,15 @@ async def test_registered_device_versions_keep_syncing_and_retry_after_failure(m
     fetch = AsyncMock(side_effect=[GuideError("temporary"), {DEVICE: {"firmware_version": "1.0"}},
                                    {DEVICE: {"firmware_version": "1.1"}}, {DEVICE: {}}])
     monkeypatch.setattr("ksz_guide.client.fetch_device_metadata", fetch)
-    client._request = AsyncMock(return_value={"policies": [policy_data()], "conflicts": []})
+    client._request = AsyncMock(return_value={"models": {DEVICE: "AP-GL20-V1"}})
     await client.sync_metadata([DEVICE])
     client._request.assert_not_awaited()
     for _ in range(3):
         await client.sync_metadata([DEVICE])
     sent = [call.kwargs["json"]["devices"][0] for call in client._request.call_args_list]
     assert [item.get("firmware_version") for item in sent] == ["1.0", "1.1", None]
-    assert all(item["environment"] == "showroom" for item in sent)
+    assert all(call.kwargs["json"]["environment"] == "showroom"
+               for call in client._request.call_args_list)
     await client.close()
 
 
@@ -71,10 +75,54 @@ async def test_metadata_batches_and_conflicts_do_not_block_other_batches(monkeyp
     async def fetch(config, batch):
         return {mac: {"firmware_version": "1.0"} for mac in batch}
     monkeypatch.setattr("ksz_guide.client.fetch_device_metadata", fetch)
-    client._request = AsyncMock(return_value={"conflicts": [{"device_mac": macs[0]}]})
+    async def sync(method, path, *, json):
+        return {"models": {item["device_mac"]: None for item in json["devices"]}}
+    client._request = AsyncMock(side_effect=sync)
     await client.sync_metadata(macs)
     assert [len(call.kwargs["json"]["devices"]) for call in client._request.call_args_list] == [100, 100, 5]
     await client.close()
+
+
+@pytest.mark.asyncio
+async def test_only_manage_can_confirm_a_model_and_cache_is_revocable(monkeypatch):
+    clock, _, server, runtime = setup(guide_enabled=False)
+    client = ManagementClient("http://unused", "test", clock=clock, environment="museum",
+                              metadata_config={"url": "manager"})
+    runtime.client = client
+    monkeypatch.setattr("ksz_guide.client.fetch_device_metadata", AsyncMock(
+        return_value={DEVICE: {"model": "p4", "firmware_name": "guide-production"}},
+    ))
+    client._request = AsyncMock(side_effect=[
+        {"models": {DEVICE: "AP-GL20-V1"}},
+        GuideError("management_unavailable"),
+        {"models": {DEVICE: "AP-GL20-V1"}},
+        {"models": {DEVICE: None}},
+        GuideError("management_http_404"), {"conflicts": []},
+    ])
+    connection = Connection(server)
+    connection.llm = SimpleNamespace(model_name="museum-guide-chat")
+
+    def context(values=None):
+        return filter_context(connection, {"device_id": DEVICE, **(values or {})})
+
+    assert "device_model" not in context({"device_model": "unverified"})
+    await client.sync_metadata([DEVICE])
+    assert context()["device_model"] == "AP-GL20-V1"
+    clock.now += 20
+    await client.sync_metadata([DEVICE])
+    assert context()["device_model"] == "AP-GL20-V1"
+    clock.now += 40
+    assert "device_model" not in context()
+    await client.sync_metadata([DEVICE])
+    connection.llm.model_name = "external-model"
+    assert "device_model" not in context()
+    connection.llm.model_name = "museum-guide-chat"
+    await client.sync_metadata([DEVICE])
+    assert "device_model" not in context()
+    await client.sync_metadata([DEVICE])
+    assert client._request.call_args.args == ("POST", "/devices/sync")
+    assert "firmware_name" not in client._request.call_args.kwargs["json"]["devices"][0]
+    await runtime.close()
 
 
 @pytest.mark.asyncio

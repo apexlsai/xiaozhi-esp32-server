@@ -1,0 +1,342 @@
+diff --git a/main/manager-api/src/main/java/xiaozhi/modules/device/controller/DeviceController.java b/main/manager-api/src/main/java/xiaozhi/modules/device/controller/DeviceController.java
+index f68d48d..ede57eb 100644
+--- a/main/manager-api/src/main/java/xiaozhi/modules/device/controller/DeviceController.java
++++ b/main/manager-api/src/main/java/xiaozhi/modules/device/controller/DeviceController.java
+@@ -18,6 +18,8 @@ import org.springframework.web.bind.annotation.PutMapping;
+ import org.springframework.web.bind.annotation.RequestBody;
+ import org.springframework.web.bind.annotation.RequestMapping;
+ import org.springframework.web.bind.annotation.RestController;
++import org.springframework.web.client.RestClientException;
++import org.springframework.web.client.RestClientResponseException;
+ import org.springframework.web.client.RestTemplate;
+ 
+ import xiaozhi.common.constant.Constant;
+@@ -42,6 +44,7 @@ import xiaozhi.modules.device.entity.DeviceEntity;
+ import xiaozhi.modules.device.service.DeviceAddressBookService;
+ import xiaozhi.modules.device.service.DeviceAttributeService;
+ import xiaozhi.modules.device.service.DeviceService;
++import xiaozhi.modules.device.service.SharedDeviceNames;
+ import xiaozhi.modules.device.vo.DeviceRebindVO;
+ import xiaozhi.modules.device.vo.UserShowDeviceListVO;
+ import xiaozhi.modules.security.user.SecurityUser;
+@@ -57,16 +60,18 @@ public class DeviceController {
+     private final RedisUtils redisUtils;
+     private final SysParamsService sysParamsService;
+     private final RestTemplate restTemplate;
++    private final SharedDeviceNames sharedDeviceNames;
+ 
+     public DeviceController(DeviceService deviceService, DeviceAddressBookService deviceAddressBookService,
+             DeviceAttributeService deviceAttributeService, RedisUtils redisUtils, SysParamsService sysParamsService,
+-            RestTemplate restTemplate) {
++            RestTemplate restTemplate, SharedDeviceNames sharedDeviceNames) {
+         this.deviceService = deviceService;
+         this.deviceAddressBookService = deviceAddressBookService;
+         this.deviceAttributeService = deviceAttributeService;
+         this.redisUtils = redisUtils;
+         this.sysParamsService = sysParamsService;
+         this.restTemplate = restTemplate;
++        this.sharedDeviceNames = sharedDeviceNames;
+     }
+ 
+     @PostMapping("/bind/{agentId}/{deviceCode}")
+@@ -190,6 +195,14 @@ public class DeviceController {
+     public Result<List<UserShowDeviceListVO>> getUserDevices(@PathVariable String agentId) {
+         UserDetail user = SecurityUser.getUser();
+         List<UserShowDeviceListVO> devices = deviceService.getUserDeviceList(user.getId(), agentId);
++        try {
++            sharedDeviceNames.populate(devices);
++        } catch (RestClientException e) {
++            devices.forEach(device -> {
++                device.setAlias(null);
++                device.setAliasUnavailable(true);
++            });
++        }
+         return new Result<List<UserShowDeviceListVO>>().ok(devices);
+     }
+ 
+@@ -225,6 +238,32 @@ public class DeviceController {
+         if (!entity.getUserId().equals(user.getId())) {
+             return new Result<Void>().error("设备不存在");
+         }
++        String alias = deviceUpdateDTO.getAlias();
++        if (alias != null) {
++            alias = alias.strip();
++            if (alias.codePointCount(0, alias.length()) > 200) {
++                return new Result<Void>().error("设备别名不能超过 200 字符");
++            }
++            if (deviceUpdateDTO.getAutoUpdate() != null) {
++                return new Result<Void>().error("请分别保存设备别名和自动更新设置");
++            }
++            try {
++                if (sharedDeviceNames.rename(entity.getMacAddress(), alias)) {
++                    return new Result<Void>();
++                }
++            } catch (RestClientResponseException e) {
++                if (e.getStatusCode().value() == 409) {
++                    return new Result<Void>().error("该设备已报废，无法修改别名");
++                }
++                return new Result<Void>().error("导览后台暂时无法保存设备别名");
++            } catch (RestClientException e) {
++                return new Result<Void>().error("导览后台暂时无法保存设备别名");
++            }
++            if (alias.length() > 64) {
++                return new Result<Void>().error("设备别名不能超过 64 字符");
++            }
++            deviceUpdateDTO.setAlias(alias);
++        }
+         BeanUtils.copyProperties(deviceUpdateDTO, entity);
+         if (!deviceService.updateById(entity)) {
+             return new Result<Void>().error(ErrorCode.UPDATE_DATA_FAILED);
+diff --git a/main/manager-api/src/main/java/xiaozhi/modules/device/dto/DeviceUpdateDTO.java b/main/manager-api/src/main/java/xiaozhi/modules/device/dto/DeviceUpdateDTO.java
+index 2e9a479..f89d43c 100644
+--- a/main/manager-api/src/main/java/xiaozhi/modules/device/dto/DeviceUpdateDTO.java
++++ b/main/manager-api/src/main/java/xiaozhi/modules/device/dto/DeviceUpdateDTO.java
+@@ -2,7 +2,6 @@ package xiaozhi.modules.device.dto;
+ 
+ import jakarta.validation.constraints.Max;
+ import jakarta.validation.constraints.Min;
+-import jakarta.validation.constraints.Size;
+ import lombok.Data;
+ 
+ import java.io.Serializable;
+@@ -22,7 +21,6 @@ public class DeviceUpdateDTO implements Serializable {
+     /**
+     * 设备别名
+     */
+-    @Size(max = 64)
+     private String alias;
+ 
+     private static final long serialVersionUID = 1L;
+diff --git a/main/manager-api/src/main/java/xiaozhi/modules/device/vo/UserShowDeviceListVO.java b/main/manager-api/src/main/java/xiaozhi/modules/device/vo/UserShowDeviceListVO.java
+index b00a168..7f20c9a 100644
+--- a/main/manager-api/src/main/java/xiaozhi/modules/device/vo/UserShowDeviceListVO.java
++++ b/main/manager-api/src/main/java/xiaozhi/modules/device/vo/UserShowDeviceListVO.java
+@@ -31,6 +31,9 @@ public class UserShowDeviceListVO {
+ 
+     @Schema(description = "设备别名")
+     private String alias;
++    private boolean sharedName;
++    private boolean aliasUnavailable;
++    private String manageUrl;
+ 
+     @Schema(description = "自动更新开关(0关闭/1开启)")
+     private Integer autoUpdate;
+diff --git a/main/manager-api/src/test/java/xiaozhi/modules/device/controller/DeviceControllerTest.java b/main/manager-api/src/test/java/xiaozhi/modules/device/controller/DeviceControllerTest.java
+index 3524f62..638abe0 100644
+--- a/main/manager-api/src/test/java/xiaozhi/modules/device/controller/DeviceControllerTest.java
++++ b/main/manager-api/src/test/java/xiaozhi/modules/device/controller/DeviceControllerTest.java
+@@ -34,6 +34,7 @@ import xiaozhi.modules.device.entity.DeviceEntity;
+ import xiaozhi.modules.device.service.DeviceAddressBookService;
+ import xiaozhi.modules.device.service.DeviceAttributeService;
+ import xiaozhi.modules.device.service.DeviceService;
++import xiaozhi.modules.device.service.SharedDeviceNames;
+ import xiaozhi.modules.device.vo.DeviceRebindVO;
+ import xiaozhi.modules.security.user.SecurityUser;
+ import xiaozhi.modules.sys.service.SysParamsService;
+@@ -122,7 +123,7 @@ class DeviceControllerTest {
+                     attributeService,
+                     mock(RedisUtils.class),
+                     sysParamsService,
+-                    restTemplate);
++                    restTemplate, new SharedDeviceNames("", "", "", ""));
+ 
+             RenException thrown = assertThrows(RenException.class, () -> controller.reportDeviceEvent(dto));
+             assertEquals("需要名为小硕-粤语-测试的智能体", thrown.getMsg());
+@@ -156,7 +157,7 @@ class DeviceControllerTest {
+                 attributeService,
+                 mock(RedisUtils.class),
+                 sysParamsService,
+-                restTemplate);
++                restTemplate, new SharedDeviceNames("", "", "", ""));
+ 
+         Result<Void> result = controller.reportDeviceEvent(dto);
+ 
+@@ -197,7 +198,7 @@ class DeviceControllerTest {
+                 attributeService,
+                 mock(RedisUtils.class),
+                 sysParamsService,
+-                restTemplate);
++                restTemplate, new SharedDeviceNames("", "", "", ""));
+ 
+         Result<Void> result = controller.reportDeviceEvent(dto);
+ 
+@@ -222,7 +223,7 @@ class DeviceControllerTest {
+                 attributeService,
+                 mock(RedisUtils.class),
+                 mock(SysParamsService.class),
+-                mock(RestTemplate.class));
++                mock(RestTemplate.class), new SharedDeviceNames("", "", "", ""));
+ 
+         Result<Void> result = controller.reportDeviceEvent(dto);
+ 
+@@ -237,7 +238,7 @@ class DeviceControllerTest {
+                 mock(DeviceAttributeService.class),
+                 mock(RedisUtils.class),
+                 mock(SysParamsService.class),
+-                mock(RestTemplate.class));
++                mock(RestTemplate.class), new SharedDeviceNames("", "", "", ""));
+     }
+ 
+     private DeviceEntity ownedDevice() {
+diff --git a/main/manager-web/src/apis/module/device.js b/main/manager-web/src/apis/module/device.js
+index 4b250ad..a78c67c 100644
+--- a/main/manager-web/src/apis/module/device.js
++++ b/main/manager-web/src/apis/module/device.js
+@@ -85,6 +85,11 @@ export default {
+                 }
+             })
+             .networkFail((err) => {
++                if (Object.prototype.hasOwnProperty.call(payload, 'alias')) {
++                    RequestService.clearRequestTime()
++                    if (failCallback) failCallback(err)
++                    return
++                }
+                 console.error('更新OTA状态失败:', err)
+                 this.$message.error(err.msg || '更新OTA状态失败')
+                 RequestService.reAjaxFun(() => {
+diff --git a/main/manager-web/src/i18n/de.js b/main/manager-web/src/i18n/de.js
+index 40cebbe..b3dda5a 100644
+--- a/main/manager-web/src/i18n/de.js
++++ b/main/manager-web/src/i18n/de.js
+@@ -492,6 +492,9 @@ export default {
+   'device.lastConversation': 'Letzte Konversation',
+   'device.alias': 'Gerätealias',
+   'device.autoUpdate': 'Automatische Aktualisierung',
++  'device.manageInGuide': 'Verwalten',
++  'device.aliasUnavailable': 'Name nicht verfügbar',
++  'device.sharedAliasTooLong': 'Gerätealias darf höchstens 200 Zeichen enthalten',
+   'device.operation': 'Operation',
+   'device.search': 'Suchen',
+   'device.selectAll': 'Alle auswählen/Abwählen',
+diff --git a/main/manager-web/src/i18n/en.js b/main/manager-web/src/i18n/en.js
+index 97a875c..06343d3 100644
+--- a/main/manager-web/src/i18n/en.js
++++ b/main/manager-web/src/i18n/en.js
+@@ -492,6 +492,9 @@ export default {
+   'device.lastConversation': 'Last Conversation',
+   'device.alias': 'Device Alias',
+   'device.autoUpdate': 'Auto Update',
++  'device.manageInGuide': 'Manage',
++  'device.aliasUnavailable': 'Name unavailable',
++  'device.sharedAliasTooLong': 'Device aliases can contain up to 200 characters',
+   'device.operation': 'Operation',
+   'device.search': 'Search',
+   'device.selectAll': 'Select All/Deselect All',
+diff --git a/main/manager-web/src/i18n/pt_BR.js b/main/manager-web/src/i18n/pt_BR.js
+index 0a8215d..dc8b0f0 100644
+--- a/main/manager-web/src/i18n/pt_BR.js
++++ b/main/manager-web/src/i18n/pt_BR.js
+@@ -492,6 +492,9 @@ export default {
+   'device.lastConversation': 'Última Conversa',
+   'device.alias': 'Alias do dispositivo',
+   'device.autoUpdate': 'Atualização Automática',
++  'device.manageInGuide': 'Gerenciar',
++  'device.aliasUnavailable': 'Nome indisponível',
++  'device.sharedAliasTooLong': 'O apelido pode ter até 200 caracteres',
+   'device.operation': 'Operação',
+   'device.search': 'Pesquisar',
+   'device.selectAll': 'Selecionar Tudo/Desmarcar Tudo',
+diff --git a/main/manager-web/src/i18n/vi.js b/main/manager-web/src/i18n/vi.js
+index bf2ca43..405c3e9 100644
+--- a/main/manager-web/src/i18n/vi.js
++++ b/main/manager-web/src/i18n/vi.js
+@@ -492,6 +492,9 @@ export default {
+   'device.lastConversation': 'Cuộc trò chuyện cuối',
+   'device.alias': 'Bí danh thiết bị',
+   'device.autoUpdate': 'Tự động cập nhật',
++  'device.manageInGuide': 'Quản lý',
++  'device.aliasUnavailable': 'Tên không khả dụng',
++  'device.sharedAliasTooLong': 'Tên thiết bị có thể dài tối đa 200 ký tự',
+   'device.operation': 'Thao tác',
+   'device.search': 'Tìm kiếm',
+   'device.selectAll': 'Chọn tất cả/Bỏ chọn tất cả',
+diff --git a/main/manager-web/src/i18n/zh_CN.js b/main/manager-web/src/i18n/zh_CN.js
+index 02e71f0..ab7849b 100644
+--- a/main/manager-web/src/i18n/zh_CN.js
++++ b/main/manager-web/src/i18n/zh_CN.js
+@@ -492,6 +492,9 @@ export default {
+   'device.lastConversation': '最后对话',
+   'device.alias': '设备别名',
+   'device.autoUpdate': '自动升级',
++  'device.manageInGuide': '管理',
++  'device.aliasUnavailable': '名称暂不可用',
++  'device.sharedAliasTooLong': '设备别名不能超过 200 字符',
+   'device.operation': '操作',
+   'device.search': '搜索',
+   'device.selectAll': '全选/取消全选',
+diff --git a/main/manager-web/src/i18n/zh_TW.js b/main/manager-web/src/i18n/zh_TW.js
+index ae50a82..21f113d 100644
+--- a/main/manager-web/src/i18n/zh_TW.js
++++ b/main/manager-web/src/i18n/zh_TW.js
+@@ -492,6 +492,9 @@ export default {
+   'device.lastConversation': '最後對話',
+   'device.alias': '設備別名',
+   'device.autoUpdate': '自動升級',
++  'device.manageInGuide': '管理',
++  'device.aliasUnavailable': '名稱暫不可用',
++  'device.sharedAliasTooLong': '裝置別名不能超過 200 字元',
+   'device.operation': '操作',
+   'device.search': '搜索',
+   'device.selectAll': '全選/取消全選',
+diff --git a/main/manager-web/src/views/DeviceManagement.vue b/main/manager-web/src/views/DeviceManagement.vue
+index a4709ee..6ca7d78 100644
+--- a/main/manager-web/src/views/DeviceManagement.vue
++++ b/main/manager-web/src/views/DeviceManagement.vue
+@@ -41,9 +41,10 @@
+                 <el-tag v-else type="danger">{{ $t('device.offline') }}</el-tag>
+               </template>
+               <template slot="alias" slot-scope="scope">
+-                <el-input v-show="scope.row.isEdit" v-model="scope.row.alias" size="mini" maxlength="64" show-word-limit
++                <el-input v-show="scope.row.isEdit" v-model="scope.row.alias" size="mini" :maxlength="scope.row.sharedName ? null : 64" show-word-limit
+                   @blur="onAliasBlur(scope.row)" @keyup.enter.native="onAliasEnter(scope.row)" />
+-                <span v-show="!scope.row.isEdit" class="alias-view">
++                <span v-if="scope.row.aliasUnavailable">{{ $t('device.aliasUnavailable') }}</span>
++                <span v-else v-show="!scope.row.isEdit" class="alias-view">
+                   <i class="el-icon-edit" @click="scope.row.isEdit = true" style="cursor: pointer;"></i>
+                   <span @click="scope.row.isEdit = true">
+                     {{ scope.row.alias || '-' }}
+@@ -55,6 +56,10 @@
+                   @change="handleOtaSwitchChange(scope.row)"></el-switch>
+               </template>
+               <template slot="operations" slot-scope="scope">
++                <a v-if="scope.row.manageUrl" class="el-button el-button--text el-button--mini"
++                  :href="scope.row.manageUrl" target="_blank" rel="noopener noreferrer">
++                  {{ $t('device.manageInGuide') }}
++                </a>
+                 <el-button size="mini" type="text" @click="handleUnbind(scope.row.device_id)">
+                   {{ $t('device.unbind') }}
+                 </el-button>
+@@ -266,11 +271,11 @@ export default {
+       if (row._submitting) return;
+ 
+       const text = (row.alias || '').trim();
+-      if (text.length > 64) {
+-        this.$message.warning(this.$t('device.aliasTooLong'));
++      if (row.sharedName ? Array.from(text).length > 200 : text.length > 64) {
++        this.$message.warning(this.$t(row.sharedName ? 'device.sharedAliasTooLong' : 'device.aliasTooLong'));
+         return;
+       }
+-      if (text === row._originalAlias) {
++      if (text === (row._originalAlias || '')) {
+         return;
+       }
+ 
+@@ -347,6 +352,9 @@ export default {
+               bindTime: formatCreateDate(device.createDateTimestamp, device.createDate),
+               lastConversation: formatTimestamp(device.lastConnectedAtTimestamp),
+               alias: device.alias,
++              aliasUnavailable: device.aliasUnavailable,
++              sharedName: device.sharedName,
++              manageUrl: device.manageUrl,
+               _originalAlias: device.alias,
+               isEdit: false,
+               _submitting: false,
+@@ -426,7 +434,7 @@ export default {
+     updateDeviceInfo(device_id, payload, callback) {
+       return Api.device.updateDeviceInfo(device_id, payload, ({ data }) => {
+         callback(data.code === 0, data);
+-      })
++      }, () => callback(false, {}))
+     },
+     handleOtaSwitchChange(row) {
+       this.updateDeviceInfo(row.device_id, { autoUpdate: row.otaSwitch ? 1 : 0 }, (result, { msg }) => {

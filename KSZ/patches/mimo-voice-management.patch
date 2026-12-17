@@ -218,10 +218,9 @@ index be32b43..ea3a980 100644
      private String voiceDemo;
  
 diff --git a/main/manager-api/src/main/resources/db/changelog/db.changelog-master.yaml b/main/manager-api/src/main/resources/db/changelog/db.changelog-master.yaml
-index d715fca..208ac72 100644
 --- a/main/manager-api/src/main/resources/db/changelog/db.changelog-master.yaml
 +++ b/main/manager-api/src/main/resources/db/changelog/db.changelog-master.yaml
-@@ -872,3 +872,16 @@ databaseChangeLog:
+@@ -872,3 +872,23 @@ databaseChangeLog:
          - sqlFile:
              encoding: utf8
              path: classpath:db/changelog/ksz-qwen-tts-audio-params.sql
@@ -238,6 +237,13 @@ index d715fca..208ac72 100644
 +        - sqlFile:
 +            encoding: utf8
 +            path: classpath:db/changelog/ksz-mimo-voice-description.sql
++  - changeSet:
++      id: ksz-mimo-volume
++      author: JacobNg1
++      changes:
++        - sqlFile:
++            encoding: utf8
++            path: classpath:db/changelog/ksz-mimo-volume.sql
 diff --git a/main/manager-web/src/apis/module/timbre.js b/main/manager-web/src/apis/module/timbre.js
 index 5015cf5..217bfd1 100644
 --- a/main/manager-web/src/apis/module/timbre.js

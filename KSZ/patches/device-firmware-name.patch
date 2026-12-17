@@ -1,0 +1,35 @@
+--- a/main/manager-api/src/main/java/xiaozhi/modules/device/entity/DeviceEntity.java
++++ b/main/manager-api/src/main/java/xiaozhi/modules/device/entity/DeviceEntity.java
+@@ -37,6 +37,8 @@
+     @Schema(description = "设备硬件型号")
+     private String board;
+ 
++    private String firmwareName;
++
+     @Schema(description = "设备别名")
+     private String alias;
+ 
+--- a/main/manager-api/src/main/java/xiaozhi/modules/device/dto/DeviceReportReqDTO.java
++++ b/main/manager-api/src/main/java/xiaozhi/modules/device/dto/DeviceReportReqDTO.java
+@@ -143,6 +143,8 @@
+         @Schema(description = "板子类型")
+         private String type;
+ 
++        private String name;
++
+         @Schema(description = "连接的 Wi-Fi SSID")
+         private String ssid;
+ 
+--- a/main/manager-api/src/main/resources/db/changelog/db.changelog-master.yaml
++++ b/main/manager-api/src/main/resources/db/changelog/db.changelog-master.yaml
+@@ -892,3 +892,10 @@
+         - sqlFile:
+             encoding: utf8
+             path: classpath:db/changelog/ksz-mimo-volume.sql
++  - changeSet:
++      id: ksz-device-firmware-name
++      author: JacobNg1
++      changes:
++        - sqlFile:
++            encoding: utf8
++            path: classpath:db/changelog/ksz-device-firmware-name.sql

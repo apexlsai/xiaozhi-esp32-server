@@ -109,6 +109,22 @@ docker compose restart xiaozhi-esp32-server
 
 启动前请确认这些端口没有被其他进程占用。
 
+### 同机启动 dev
+
+开发工作树的 `KSZ/.env` 使用 `COMPOSE_PROJECT_NAME=ksz-dev` 和 `COMPOSE_FILE=compose.yml:compose.dev.yml`，容器名及应用镜像标签使用 dev 后缀。进入该目录后执行 `docker compose up -d --build`。
+
+开发容器端口发布到本机。智控台和 OTA 用 `28002`，管理 API 用 `28003`，WebSocket 用 `28000`，视觉与内部回调用 `28004`。MySQL 和 Redis 分别用 `23307`、`26380`。启用 `mqtt` profile 后使用 `21883/TCP`、`28884/UDP`、`28007/TCP`。
+
+公网直连智控台时，先初始化 dev 管理员并确认公开注册已关闭。将 `.env` 的 `WEB_PORT` 设置为 `28012` 并重新创建 Web 容器。`28002` 的 Nginx 配置由 `/apps/ApexlsGuide-gateway` 的 `nginx/conf.d/xiaozhi-dev-28002.conf.template` 维护，按该网关的部署流程加载。
+
+[开发智控台](http://apexlsai.com:28002/#/login) 使用公网 `28002` 直连，也支持同域名的 HTTPS。Nginx 将智控台和 OTA 转发到 `127.0.0.1:28012`。
+
+公网模拟器使用 `https://8.138.182.36:28002/xiaozhi/ota/` 获取 dev 连接配置，再通过同一端口的 `wss://8.138.182.36:28002/xiaozhi/v1/` 连接。Nginx 将 WebSocket 转发到 `127.0.0.1:28000`，并将带设备鉴权的 `/mcp/vision/explain` 上传请求转发到 `127.0.0.1:28004`。
+
+Web 在容器网络中通过 `MYSQL_HOST=xiaozhi-esp32-server-db` 和 `REDIS_HOST=xiaozhi-esp32-server-redis` 访问 dev 数据，server 的 `manager-api.url` 指向 `http://xiaozhi-esp32-server-web:8003/xiaozhi`。共享的 Manage 和 RAG 通过 `host.docker.internal` 访问。两套环境共享 Manage 的设备记录，dev 联调使用独立测试设备。
+
+开发库的讲解角色选用 `KSZ 博物馆讲解Agent_dev` 的文本和视觉模型。两项模型通过 `http://host.docker.internal:25000/v1/` 访问独立的 `museum-guide-agent-dev`，该 Agent 监听 Docker 网关地址并沿用共享 RAG。
+
 ## 配置与维护
 
 ### 配置模型服务
@@ -509,17 +525,25 @@ Body: beacon-abc-123
 
 兼容的通用接口仍可用：`GET /xiaozhi/device/attribute/{deviceId}` 与 `PUT /xiaozhi/device/attribute/{deviceId}/{attrKey}`。
 
+### 设备固件自动升级
+
+博物馆设备通过 HTTP `8002` 检查版本，管理端下发 HTTPS `8002` 固件下载地址。查看旧 4G 模组下载断连的诊断、上线配置和真机验收记录。[设备固件自动升级](docs/ota-upgrade.md)
+
 ### 首次 OTA 自动临时绑定
 
-KSZ 默认启用，新设备首次 OTA 自动加入 `儿童-韩语-测试`，不再下发 6 位验证码。`KSZ/.env` 可显式指定目标：
+在智控台打开目标智能体的角色配置，从页面 URL 取得 `agentId`，填入 `KSZ/.env`。配置 ID 后，同名或改名均按 ID 绑定。
 
 ```dotenv
-KSZ_OTA_AUTO_BIND_AGENT_NAME=儿童-韩语-测试
+KSZ_OTA_AUTO_BIND_AGENT_ID=<智能体 ID>
 ```
 
-该名称必须在此环境所有账号中唯一存在，设备归属于这个智能体的管理账号。未设置变量时使用默认目标，显式设置 `KSZ_OTA_AUTO_BIND_AGENT_NAME=` 才恢复原有验证码绑定；目标不存在、重名或没有所属账号时，首次 OTA 返回错误，不返回连接配置，也不自动创建智能体。
+ID 留空时按 `KSZ_OTA_AUTO_BIND_AGENT_NAME` 查找，默认值为 `儿童-韩语-测试`，名称须在此环境所有账号中唯一。设备归属于目标智能体的管理账号，两项均显式留空时恢复验证码绑定。指定目标不存在、名称匹配多条或目标没有所属账号时，首次 OTA 返回配置错误。
 
 新设备首次访问现有 `POST /xiaozhi/ota/` 时，后台登记 MAC、硬件型号和固件版本，绑定临时智能体并同步设备属性中的智能体名称，然后直接返回连接配置，无需输入验证码或修改固件。首次上报须包含原有 `application.version`。自动登记设备默认关闭固件自动升级，避免登记时顺带触发刷机；后续可在设备管理中单独开启。
+
+固件名取设备上报的 `board.name`。已有设备的板型与 OTA 上报一致时可补录空缺固件名。通过 Manage Web 的「固件型号映射」按环境、`board.type` 和 `board.name` 配置设备型号。小智首次连接及后台同步通过已有管理中心凭据获取型号，成功匹配后传给 Museum Agent。只部署旧版 Manage 时沿用设备同步。
+
+开发环境的 OTA 接受浏览器模拟器上报的 `museum-guide-simulator-<Git 版本>` 板型及 `museum-guide-simulator` 固件名。已有模拟器通过开发 OTA 重连后更新型号，继续使用原有设备和智能体。智控台可为当前型号登记无固件文件的版本记录。模拟器随网页部署更新。
 
 已登记设备保持当前归属，手动改绑后重连不会返回临时智能体；即使临时目标后来被改名或删除，也不影响已有设备获取连接配置。连接前携带 `language_change` 或 `profile_change` 时，先完成首次登记，再沿用现有按钮选择逻辑。同一 MAC 并发首次上报只创建一条登记，不覆盖同时完成的手动绑定。
 
@@ -529,7 +553,7 @@ KSZ_OTA_AUTO_BIND_AGENT_NAME=儿童-韩语-测试
 docker compose up -d --build xiaozhi-esp32-server-web
 ```
 
-回退时将配置留空并重建管理端，已登记设备保持不变。删除设备登记后，下次 OTA 会重新按新设备分配；设备停用仍需单独的后台权限控制。
+恢复验证码绑定时将两项配置留空，再重新创建管理端容器。删除设备登记后，下次 OTA 会重新按新设备分配。设备停用仍由后台权限控制。
 
 ### 蜂窝小区上报与读取
 
@@ -561,7 +585,7 @@ docker compose -f KSZ/compose.yml logs -f --tail=100 xiaozhi-esp32-server-web | 
 
 ### 基站定位、数据库缓存与城市兜底
 
-小智使用设备实际上报的 `board.cell` 查询[探数基站接口](https://www.tanshuapi.com/market/detail-80)。密钥只配置在服务端 `KSZ/.env` 的 `KSZ_TANSHU_API_KEY`，不放入固件、提示词或日志。设置 `KSZ_CELL_LOCATION_ENABLED=1` 后重建管理端和 Python 服务端；默认关闭外部查询。配置项见 `.env.example`。
+小智使用设备实际的 `board.cell` 上报，向 `https://jiso.bbroot.com/api/cell/v1/index` 发送带 `mnc`、`lac` 和 `cellid` 的 GET 请求。在部署环境中设置 `KSZ_CELL_LOCATION_API_TOKEN`，管理端将它作为 `Authorization` 请求头的 Bearer 凭据。启用 `KSZ_CELL_LOCATION_ENABLED=1` 后构建并更新管理端。配置项见 `.env.example`。
 
 管理端启动时由 Liquibase 创建 `ksz_device_location` 和 `ksz_cell_location_cache`。前者按设备保存最新 cell 上报、定位模式及配置城市，后者按 MCC、MNC、接入制式、LAC 和 Cell ID 保存基站结果。多个设备连接同一基站时共用结果，服务重启和断线重连不触发重复外部查询。基站缓存默认30天，设备上报默认24小时有效；缓存过期才重查，基站变化先查对应缓存。数据库中的查询租约避免并发重复请求，失败默认60秒后重试。旧 Redis 上报在首次解析时可导入 MySQL，Redis 故障不影响已持久化的有效上报。
 
@@ -871,7 +895,7 @@ curl --request GET \
 
 小米 MiMo 默认按句请求流式合成。服务端接收 24 kHz PCM16 音频块，按设备采样率转换后立即发出可播放的帧。开启音频文件保留时沿用模型配置中的文件格式。
 
-智能体高级设置中的音量滑块同样适用于 MiMo。服务端按 0% 为原始音量、-100% 为静音、+100% 为 2 倍增益处理已收到的 PCM 分块，增益在流式发送前完成，不等待整段音频。
+在智控台【模型配置 → 语音合成 → 小米 MiMo → 修改】的「调用信息」中可设置默认音量。范围为 0–100，50 是原始音量，0 是静音，100 是两倍增益。智能体【高级设置】中已保存的音量优先，滑块的 0% 对应原始音量。服务端逐块处理流式 PCM，设备重连后使用保存的设置。
 
 在智控台【模型配置 → 语音合成 → 小米 MiMo → 音色管理】点「新增」，填写音色名称与语种。填入 `Chloe` 或 `冰糖` 等官方音色编码时，声音描述用于调节预置音色的风格。编码留空并填写声音描述时，MiMo 使用 `mimo-v2.5-tts-voicedesign` 按描述生成音色。例如「年轻女声，亲切自然，语速稍快」。在角色配置中选择保存的音色后，让设备重连生效。[MiMo 音色与流式接口](https://mimo.mi.com/docs/zh-CN/quick-start/usage-guide/audio/speech-synthesis-v2.5)
 

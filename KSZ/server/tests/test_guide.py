@@ -436,9 +436,14 @@ def test_invalid_bound_venue_context_is_rejected(changes):
         Policy.parse(policy_data(venue_context=VENUE) | changes)
 
 
-def test_bound_venue_is_forwarded_into_the_vision_model_request():
-    payload = {"messages": [{"role": "user", "content": "image"}]}
+@pytest.mark.parametrize("model", ["museum-guide-vision", "other-vision"])
+def test_bound_venue_is_forwarded_into_the_vision_model_request(model):
+    payload = {"model": model, "max_tokens": 500, "messages": [{"role": "user", "content": "image"}]}
     result = extend_vision_payload(payload, {"venue_context": VENUE, "venue_id": VENUE["id"]})
+    if model == "museum-guide-vision":
+        assert "max_tokens" not in result
+    else:
+        assert result["max_tokens"] == 500
     assert result["venue_context"] == VENUE and result["venue_id"] == VENUE["id"]
     assert result["messages"][0]["role"] == "system"
     assert VENUE["name"] in result["messages"][0]["content"]

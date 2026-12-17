@@ -75,10 +75,15 @@ COPY KSZ/patches/random-joke-server.patch /tmp/random-joke-server.patch
 RUN git apply --check /tmp/random-joke-server.patch && git apply /tmp/random-joke-server.patch
 COPY KSZ/patches/online-search-provider-server.patch /tmp/online-search-provider-server.patch
 RUN git apply --check /tmp/online-search-provider-server.patch && git apply /tmp/online-search-provider-server.patch
+COPY KSZ/patches/vision-shortcut-tts.patch /tmp/vision-shortcut-tts.patch
+RUN git apply --check /tmp/vision-shortcut-tts.patch && git apply /tmp/vision-shortcut-tts.patch
 COPY KSZ/patches/profile-opening-server.patch /tmp/profile-opening-server.patch
 RUN git apply --check /tmp/profile-opening-server.patch && git apply /tmp/profile-opening-server.patch
 COPY KSZ/patches/mimo-streaming.patch /tmp/mimo-streaming.patch
 RUN git apply --check /tmp/mimo-streaming.patch && git apply /tmp/mimo-streaming.patch
+
+COPY KSZ/patches/device-mcp-brightness-floor.patch /tmp/device-mcp-brightness-floor.patch
+RUN git apply --check /tmp/device-mcp-brightness-floor.patch && git apply /tmp/device-mcp-brightness-floor.patch
 
 FROM ghcr.io/xinnan-tech/xiaozhi-esp32-server:server-base
 

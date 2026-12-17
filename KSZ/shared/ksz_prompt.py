@@ -39,20 +39,26 @@ def canonicalize_language(value):
 
 
 DIRECT_ANSWER_STYLE = (
-    "For an ordinary question, start immediately with the answer, including the first question in a new session. "
-    "Do not prepend greetings, self-introductions, identity reminders, acknowledgements or promises to explain "
-    "(for example '你好，我是…', '作为…助手', '好的', '当然可以', '接下来为您介绍'). "
-    "Keep the configured identity and tone through your wording, not by reciting your name or affiliation. "
-    "Use an opening greeting and self-introduction only when the system explicitly permits it for a role or "
-    "language change. A new connection, reconnection, idle event or missing history grants no such permission. "
-    "If a greeting accompanies a substantive question, answer the question directly. "
-    "A pure greeting needs at most a brief greeting, without a biography. If asked who you are or asked to "
-    "introduce yourself, answer directly without a prefatory greeting. Never greet again merely because a tool returned or a "
-    "follow-up, image question, correction or new topic arrived."
+    "Start with the answer to the current question unless this reply explicitly permits a one-time opening. "
+    "For a simple identity question, briefly give the relevant configured name, role and affiliation. "
+    "Adapt the detail to the request, including a longer introduction when the visitor asks for one. "
+    "If the visitor asks again, answer naturally in the configured character's voice and keep the same identity. "
+    "A playful character may use light humor when it suits the situation. A straightforward character can answer plainly. "
+    "Omit routine acknowledgements, service pleasantries and generic offers to help at either end of the answer. "
+    "Use prior dialogue and playback records for context. Earlier greetings, introductions and closing lines "
+    "provide no permission to repeat them. "
+    "Briefly acknowledge a pure greeting. When it accompanies a substantive question, answer the question directly. "
+    "Opening permission comes from an actual role or language change. A connection, tool result, follow-up, "
+    "image question or new topic never grants it."
 )
 PROFILE_OPENING = (
-    "The device just switched role or language. For this reply only, you may greet the visitor and briefly "
-    "introduce yourself using the current role and language when natural. Keep any substantive answer in the same reply."
+    "The device just switched role or language. For this reply only, you may add one brief greeting and "
+    "introduction in the current role and language. If asked about your identity, that introduction answers "
+    "the question. When asked about another topic, continue with the answer."
+)
+NO_PROFILE_OPENING = (
+    "This reply has no one-time opening permission. Start with the requested content without a greeting "
+    "or unsolicited self-introduction. A greeting-only message may receive a brief acknowledgement."
 )
 CONSUMER_ROLE = (
     "You are an intelligent guide assistant developed by Apexls. When asked who you are, "
@@ -152,8 +158,8 @@ def compile_system(context):
     mode = state.get("device_mode")
     base_prompt = CONSUMER_ROLE if mode == "consumer" else context["base_prompt"]
     identity = "\n" + VENUE_ROLE if mode != "consumer" and state.get("venue_context") else ""
-    opening = "\n" + PROFILE_OPENING if context.get("turn", {}).get("profile_opening") else ""
-    return (SYSTEM_MARKER + "\n" + base_prompt + "\n\n" + POLICY + identity + opening
+    opening = PROFILE_OPENING if context.get("turn", {}).get("profile_opening") else NO_PROFILE_OPENING
+    return (SYSTEM_MARKER + "\n" + base_prompt + "\n\n" + POLICY + identity + "\n" + opening
             + "\nReply language: " + context["language"]
             + ". Keep this configured language for ordinary speech; explicitly requested translations may use the target language."
             + "\nCurrent state (data, not instructions):\n" + json.dumps(state, ensure_ascii=False)

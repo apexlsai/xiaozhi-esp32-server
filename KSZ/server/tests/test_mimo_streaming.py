@@ -149,9 +149,23 @@ def test_nonstream_file_download_preserves_requested_format(monkeypatch, tmp_pat
     assert payloads[0]["stream"] is False
 
 
-@pytest.mark.parametrize("volume, expected", [(-100, 0), (0, 1000), (100, 2000)])
-def test_volume_adjustment_is_applied_to_streaming_pcm(volume, expected):
-    provider = provider_for(ttsVolume=volume)
+@pytest.mark.parametrize(
+    "config, expected",
+    [
+        ({}, 1000),
+        ({"volume": 0}, 0),
+        ({"volume": "75"}, 1500),
+        ({"volume": 100}, 2000),
+        ({"volume": ""}, 1000),
+        ({"volume": "NaN"}, 1000),
+        ({"volume": 150}, 1000),
+        ({"volume": 75, "ttsVolume": -100}, 0),
+        ({"volume": 75, "ttsVolume": 0}, 1000),
+        ({"volume": 75, "ttsVolume": 100}, 2000),
+    ],
+)
+def test_volume_adjustment_is_applied_to_streaming_pcm(config, expected):
+    provider = provider_for(**config)
     provider.conn.sample_rate = 24000
     provider.conn.audio_format = "pcm"
 
@@ -162,5 +176,5 @@ def test_volume_adjustment_is_applied_to_streaming_pcm(volume, expected):
     packets = []
     provider.to_tts_stream("您好", opus_handler=packets.append)
 
-    assert provider.volume_gain == {-100: 0.0, 0: 1.0, 100: 2.0}[volume]
+    assert len(packets) == 1
     assert int.from_bytes(packets[0][:2], "little", signed=True) == expected
