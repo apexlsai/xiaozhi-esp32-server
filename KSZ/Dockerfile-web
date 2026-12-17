@@ -37,6 +37,8 @@ RUN git apply --check /tmp/shared-device-names.patch && git apply /tmp/shared-de
 
 COPY KSZ/patches/device-firmware-name.patch /tmp/device-firmware-name.patch
 RUN git apply --check /tmp/device-firmware-name.patch && git apply /tmp/device-firmware-name.patch
+COPY KSZ/patches/ota-metadata-only.patch /tmp/ota-metadata-only.patch
+RUN git apply --check /tmp/ota-metadata-only.patch && git apply /tmp/ota-metadata-only.patch
 
 FROM node:18 AS web-builder
 WORKDIR /app

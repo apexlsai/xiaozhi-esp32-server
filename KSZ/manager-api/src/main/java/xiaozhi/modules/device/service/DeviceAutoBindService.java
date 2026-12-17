@@ -3,6 +3,7 @@ package xiaozhi.modules.device.service;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
@@ -29,6 +30,11 @@ import xiaozhi.modules.device.entity.DeviceEntity;
 @Slf4j
 @Service
 public class DeviceAutoBindService {
+    private static final String LEGACY_SIMULATOR_BOARD = "museum-guide-web-device";
+    private static final String SIMULATOR_FIRMWARE_NAME = "museum-guide-simulator";
+    private static final Pattern SIMULATOR_BOARD = Pattern.compile(
+            SIMULATOR_FIRMWARE_NAME + "-(?:v[0-9]+\\.[0-9]+\\.[0-9]+[a-z0-9]*-[0-9]+-g)?[0-9a-f]{7,12}");
+
     private final DeviceDao devices;
     private final AgentDao agents;
     private final DeviceAttributeService attributes;
@@ -36,11 +42,13 @@ public class DeviceAutoBindService {
     private final TransactionTemplate transactions;
     private final String agentId;
     private final String agentName;
+    private final boolean simulatorOtaEnabled;
 
     public DeviceAutoBindService(DeviceDao devices, AgentDao agents, DeviceAttributeService attributes,
             RedisUtils redis, PlatformTransactionManager transactionManager,
             @Value("${KSZ_OTA_AUTO_BIND_AGENT_ID:}") String agentId,
-            @Value("${KSZ_OTA_AUTO_BIND_AGENT_NAME:}") String agentName) {
+            @Value("${KSZ_OTA_AUTO_BIND_AGENT_NAME:}") String agentName,
+            @Value("${KSZ_SIMULATOR_OTA_ENABLED:false}") boolean simulatorOtaEnabled) {
         this.devices = devices;
         this.agents = agents;
         this.attributes = attributes;
@@ -48,6 +56,7 @@ public class DeviceAutoBindService {
         this.transactions = new TransactionTemplate(transactionManager);
         this.agentId = agentId.trim();
         this.agentName = agentName.trim();
+        this.simulatorOtaEnabled = simulatorOtaEnabled;
     }
 
     public void bindIfAbsent(String deviceId, DeviceReportReqDTO request) {
@@ -67,7 +76,11 @@ public class DeviceAutoBindService {
         }
         DeviceEntity existing = findDevice(mac);
         if (existing != null) {
-            backfillFirmware(existing, request);
+            if (isSimulatorBoard(existing.getBoard()) && isVersionedSimulatorReport(request, mac)) {
+                updateSimulatorFirmware(existing, request);
+            } else {
+                backfillFirmware(existing, request);
+            }
             return;
         }
         if (!autoBindEnabled) {
@@ -155,6 +168,42 @@ public class DeviceAutoBindService {
                     .isNull(DeviceEntity::getFirmwareName));
         } catch (DataAccessException error) {
             log.warn("补录设备固件名失败: deviceId={}", device.getMacAddress());
+        }
+    }
+
+    private boolean isVersionedSimulatorReport(DeviceReportReqDTO request, String mac) {
+        if (!simulatorOtaEnabled || !SIMULATOR_FIRMWARE_NAME.equals(firmwareName(request))
+                || !"Browser".equals(request.getChipModelName()) || request.getApplication() == null
+                || !SIMULATOR_FIRMWARE_NAME.equals(request.getApplication().getName())
+                || !"web".equals(request.getApplication().getIdfVersion())
+                || !mac.equalsIgnoreCase(request.getMacAddress())
+                || StringUtils.isNotBlank(request.getDeviceId()) && !mac.equalsIgnoreCase(request.getDeviceId())) {
+            return false;
+        }
+        String board = request.getBoard().getType();
+        String version = request.getApplication().getVersion();
+        return board != null && board.length() <= 50 && SIMULATOR_BOARD.matcher(board).matches()
+                && version != null && version.length() <= 20 && version.matches("[0-9]+(?:\\.[0-9]+){2,3}");
+    }
+
+    private static boolean isSimulatorBoard(String board) {
+        return board != null && (LEGACY_SIMULATOR_BOARD.equals(board) || SIMULATOR_BOARD.matcher(board).matches());
+    }
+
+    private void updateSimulatorFirmware(DeviceEntity device, DeviceReportReqDTO request) {
+        String board = request.getBoard().getType();
+        if (board.equals(device.getBoard()) && SIMULATOR_FIRMWARE_NAME.equals(device.getFirmwareName())) {
+            return;
+        }
+        try {
+            devices.update(null, new LambdaUpdateWrapper<DeviceEntity>()
+                    .set(DeviceEntity::getBoard, board)
+                    .set(DeviceEntity::getFirmwareName, SIMULATOR_FIRMWARE_NAME)
+                    .set(DeviceEntity::getAppVersion, request.getApplication().getVersion())
+                    .eq(DeviceEntity::getId, device.getId())
+                    .eq(DeviceEntity::getBoard, device.getBoard()));
+        } catch (DataAccessException error) {
+            log.warn("更新模拟器 OTA 型号失败: deviceId={}", device.getMacAddress());
         }
     }
 

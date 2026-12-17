@@ -140,6 +140,34 @@ class DeviceAutoBindTest {
     }
 
     @Test
+    void devOtaUpdatesOnlySimulatorMetadataWithoutRebinding() throws Exception {
+        jdbc.update("INSERT INTO ai_device(id,mac_address,user_id,agent_id,board,app_version) VALUES (?,?,7,'manual','museum-guide-web-device','1.0.0')",
+                MAC, MAC);
+        DeviceReportReqDTO report = request();
+        report.getApplication().setName("museum-guide-simulator");
+        report.getApplication().setIdfVersion("web");
+        report.getApplication().setVersion("0.1.4.16");
+        report.getBoard().setName("museum-guide-simulator");
+        report.getBoard().setType("museum-guide-simulator-v0.1.4-16-g25ee634");
+        report.setChipModelName("Browser");
+        report.setMacAddress(MAC);
+
+        ota(report, MAC);
+        assertEquals("museum-guide-web-device", jdbc.queryForObject("SELECT board FROM ai_device", String.class));
+        autoBind = new DeviceAutoBindService(devices, agents, attributes, redis, transactions, "", "", true);
+        assertTrue(ota(report, MAC).has("websocket"));
+        assertEquals(report.getBoard().getType(), jdbc.queryForObject("SELECT board FROM ai_device", String.class));
+        assertEquals("museum-guide-simulator", jdbc.queryForObject("SELECT firmware_name FROM ai_device", String.class));
+        assertEquals("0.1.4.16", jdbc.queryForObject("SELECT app_version FROM ai_device", String.class));
+        assertEquals("manual", jdbc.queryForObject("SELECT agent_id FROM ai_device", String.class));
+        assertEquals(1, countDevices());
+
+        jdbc.update("UPDATE ai_device SET board='ksz-traveler', firmware_name='guide-production'");
+        ota(report, MAC);
+        assertEquals("ksz-traveler", jdbc.queryForObject("SELECT board FROM ai_device", String.class));
+    }
+
+    @Test
     void firstOtaBindsConfiguredIdWhenDisplayNameIsShared() throws Exception {
         String displayName = "완바오(万宝)";
         jdbc.update("UPDATE ai_agent SET agent_name=? WHERE id='temporary'", displayName);
@@ -349,7 +377,7 @@ class DeviceAutoBindTest {
     }
 
     private DeviceAutoBindService binder(DeviceDao deviceDao, String id, String name) {
-        return new DeviceAutoBindService(deviceDao, agents, attributes, redis, transactions, id, name);
+        return new DeviceAutoBindService(deviceDao, agents, attributes, redis, transactions, id, name, false);
     }
 
     private OTAController controller() {
