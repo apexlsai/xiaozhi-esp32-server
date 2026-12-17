@@ -109,6 +109,22 @@ docker compose restart xiaozhi-esp32-server
 
 启动前请确认这些端口没有被其他进程占用。
 
+### 同机启动 dev
+
+开发工作树的 `KSZ/.env` 使用 `COMPOSE_PROJECT_NAME=ksz-dev` 和 `COMPOSE_FILE=compose.yml:compose.dev.yml`，容器名及应用镜像标签使用 dev 后缀。进入该目录后执行 `docker compose up -d --build`。
+
+开发容器端口发布到本机。智控台和 OTA 用 `28002`，管理 API 用 `28003`，WebSocket 用 `28000`，视觉与内部回调用 `28004`。MySQL 和 Redis 分别用 `23307`、`26380`。启用 `mqtt` profile 后使用 `21883/TCP`、`28884/UDP`、`28007/TCP`。
+
+公网直连智控台时，先初始化 dev 管理员并确认公开注册已关闭。将 `.env` 的 `WEB_PORT` 设置为 `28012` 并重新创建 Web 容器。`28002` 的 Nginx 配置由 `/apps/ApexlsGuide-gateway` 的 `nginx/conf.d/xiaozhi-dev-28002.conf.template` 维护，按该网关的部署流程加载。
+
+[开发智控台](http://apexlsai.com:28002/#/login) 使用公网 `28002` 直连，也支持同域名的 HTTPS。Nginx 将智控台和 OTA 转发到 `127.0.0.1:28012`。
+
+公网模拟器使用 `https://8.138.182.36:28002/xiaozhi/ota/` 获取 dev 连接配置，再通过同一端口的 `wss://8.138.182.36:28002/xiaozhi/v1/` 连接。Nginx 将 WebSocket 转发到 `127.0.0.1:28000`，并将带设备鉴权的 `/mcp/vision/explain` 上传请求转发到 `127.0.0.1:28004`。
+
+Web 在容器网络中通过 `MYSQL_HOST=xiaozhi-esp32-server-db` 和 `REDIS_HOST=xiaozhi-esp32-server-redis` 访问 dev 数据，server 的 `manager-api.url` 指向 `http://xiaozhi-esp32-server-web:8003/xiaozhi`。共享的 Manage 和 RAG 通过 `host.docker.internal` 访问。两套环境共享 Manage 的设备记录，dev 联调使用独立测试设备。
+
+开发库的讲解角色选用 `KSZ 博物馆讲解Agent_dev` 的文本和视觉模型。两项模型通过 `http://host.docker.internal:25000/v1/` 访问独立的 `museum-guide-agent-dev`，该 Agent 监听 Docker 网关地址并沿用共享 RAG。
+
 ## 配置与维护
 
 ### 配置模型服务
@@ -526,6 +542,8 @@ ID 留空时按 `KSZ_OTA_AUTO_BIND_AGENT_NAME` 查找，默认值为 `儿童-韩
 新设备首次访问现有 `POST /xiaozhi/ota/` 时，后台登记 MAC、硬件型号和固件版本，绑定临时智能体并同步设备属性中的智能体名称，然后直接返回连接配置，无需输入验证码或修改固件。首次上报须包含原有 `application.version`。自动登记设备默认关闭固件自动升级，避免登记时顺带触发刷机；后续可在设备管理中单独开启。
 
 固件名取设备上报的 `board.name`。已有设备的板型与 OTA 上报一致时可补录空缺固件名。通过 Manage Web 的「固件型号映射」按环境、`board.type` 和 `board.name` 配置设备型号。小智首次连接及后台同步通过已有管理中心凭据获取型号，成功匹配后传给 Museum Agent。只部署旧版 Manage 时沿用设备同步。
+
+开发环境的 OTA 接受浏览器模拟器上报的 `museum-guide-simulator-<Git 版本>` 板型及 `museum-guide-simulator` 固件名。已有模拟器通过开发 OTA 重连后更新型号，继续使用原有设备和智能体。智控台可为当前型号登记无固件文件的版本记录。模拟器随网页部署更新。
 
 已登记设备保持当前归属，手动改绑后重连不会返回临时智能体；即使临时目标后来被改名或删除，也不影响已有设备获取连接配置。连接前携带 `language_change` 或 `profile_change` 时，先完成首次登记，再沿用现有按钮选择逻辑。同一 MAC 并发首次上报只创建一条登记，不覆盖同时完成的手动绑定。
 
