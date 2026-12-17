@@ -1,6 +1,7 @@
 import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -10,6 +11,8 @@ from core.handle import intentHandler
 from core.handle.receiveAudioHandle import startToChat
 from core.providers.tools.device_mcp.mcp_handler import MCPClient, call_mcp_tool, handle_mcp_message
 from core.providers.tools.unified_tool_handler import UnifiedToolHandler
+from core.providers.tts.dto.dto import SentenceType
+from core.utils.vision_stream import get_vision_sessions
 from ksz_guide import integration
 from ksz_guide.device_volume import device_control_hint, device_volume_hint, infer_volume_command, volume_command
 from ksz_guide.intent_embedding import EmbeddingIntentClassifier, normalize_intent_text
@@ -189,7 +192,7 @@ async def test_voice_volume_uses_device_mcp(chat_conn, monkeypatch, text, expect
     assert assistant_text(chat_conn) == [reply]
 
 
-async def voice_device_requests(chat_conn, monkeypatch, text, replies):
+async def voice_device_requests(chat_conn, monkeypatch, text, replies, *, stream_vision=False):
     monkeypatch.setattr(
         integration, "_embedding_classifier", Mock(side_effect=AssertionError("device command reached embedding")),
     )
@@ -206,6 +209,8 @@ async def voice_device_requests(chat_conn, monkeypatch, text, replies):
     chat_conn.max_output_size = 0
     chat_conn.client_is_speaking = False
     chat_conn.features["mcp"] = True
+    chat_conn.features["vision_stream"] = stream_vision
+    chat_conn.stop_event = Event()
     chat_conn.tts.tts_one_sentence = Mock()
     chat_conn.mcp_client = MCPClient()
     await chat_conn.mcp_client.set_ready(True)
@@ -223,6 +228,12 @@ async def voice_device_requests(chat_conn, monkeypatch, text, replies):
         params = payload["params"]
         requests.append((params["name"], params["arguments"]))
         result = replies[params["name"]]
+        if stream_vision and result["success"]:
+            sessions = get_vision_sessions(chat_conn)
+            request = sessions.claim_mcp(params["_meta"]["vision_request_id"])
+            assert sessions.emit(request, result["response"])
+            sessions.finish(request)
+            result = {**result, "delivery": "streamed"}
         await handle_mcp_message(chat_conn, chat_conn.mcp_client, {
             "id": payload["id"],
             "result": {"content": [{"type": "text", "text": json.dumps(result)}]},
@@ -308,6 +319,21 @@ async def test_voice_theme_and_photo_use_the_advertised_mcp_tool(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("captured", [True, False])
+async def test_voice_photo_closes_the_streaming_tts_turn(chat_conn, monkeypatch, captured):
+    text = "请拍照，识别眼前的展品。"
+    reply = "眼前是一件青铜器。" if captured else "视觉服务暂时不可用，请稍后再试。"
+    await voice_device_requests(chat_conn, monkeypatch, text, {
+        "self.camera.take_photo": {"success": captured, "response": reply},
+    }, stream_vision=True)
+
+    queued = list(chat_conn.tts.tts_text_queue.queue)
+    middle = [SentenceType.MIDDLE] if captured else []
+    assert [message.sentence_type for message in queued] == [SentenceType.FIRST, *middle, SentenceType.LAST]
+    assert assistant_text(chat_conn) == [reply]
+
+
+@pytest.mark.asyncio
 async def test_photo_embedding_uses_question_parameter(monkeypatch):
     classifier = EmbeddingIntentClassifier({"base_url": "https://embedding.test"})
     monkeypatch.setattr(classifier, "_references_ready", AsyncMock(return_value={"take_photo": [1.0, 0.0]}))
@@ -330,9 +356,12 @@ async def test_device_controls_without_a_direct_match_fall_back(chat_conn, monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("text", ["拍照教程", "拍照看看，不要拍了"])
-async def test_photo_inquiries_and_cancellations_do_not_offer_camera(chat_conn, monkeypatch, text):
-    monkeypatch.setattr(integration, "_embedding_classifier", Mock(side_effect=AssertionError("photo control reached embedding")))
+@pytest.mark.parametrize("text", [
+    "拍照教程", "拍照看看，不要拍了", "我应该按住哪个色哪个按钮跟你说话？",
+    "我应该按着哪个按钮跟你说话？", "我应该按着哪个按钮拍照？", "拍照键在哪里？",
+])
+async def test_photo_and_button_inquiries_bypass_embedding_tools(chat_conn, monkeypatch, text):
+    monkeypatch.setattr(integration, "_embedding_classifier", Mock(side_effect=AssertionError("reached embedding")))
     chat_conn.intent_type = "embedding"
     chat_conn.cmd_exit = []
     chat_conn.config = {"enable_wakeup_words_response_cache": False}

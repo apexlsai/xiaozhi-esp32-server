@@ -45,8 +45,8 @@ from .search_followup import edition_search_intent
 from .settings import GuideSettings
 from .vision import vision_message, vision_read_timeout
 from .intent_embedding import (
-    ONLINE_SEARCH_INTENTS, ONLINE_SEARCH_TOOLS, TOOL_NAMES, EmbeddingIntentClassifier, explicit_tool_name,
-    external_museum_query, is_greeting, normalize_intent_text, photo_without_capture, select_search_tool,
+    ONLINE_SEARCH_INTENTS, ONLINE_SEARCH_TOOLS, TOOL_NAMES, EmbeddingIntentClassifier, device_button_question,
+    explicit_tool_name, external_museum_query, is_greeting, normalize_intent_text, photo_without_capture, select_search_tool,
 )
 from .visual_context import (
     begin_visual_request, close_visual_context, finish_visual_request,
@@ -146,7 +146,9 @@ async def classify_embedding_intent(conn, text):
         arguments = {"question": text} if explicit == "take_photo" else {}
         return json.dumps({"function_call": {"name": tool_name, "arguments": arguments}}, ensure_ascii=False)
     if is_greeting(intent_text) or (
-        explicit is None and (photo_without_capture(intent_text) or how_to_adjust_device(intent_text))
+        explicit is None and (
+            device_button_question(intent_text) or photo_without_capture(intent_text) or how_to_adjust_device(intent_text)
+        )
     ):
         conn.ksz_route = "direct_answer"
         conn.ksz_route_version = 1

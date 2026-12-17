@@ -217,6 +217,11 @@ _PHOTO_WITHOUT_CAPTURE = re.compile(
     r"(?:不要|不用|别|禁止)(?:再)?拍|(?:怎么|如何|为什么)(?:拍照|拍摄|照相)"
     r"|(?:拍照|拍摄|照相)(?:的)?(?:功能|教程|技巧|参数|怎么|如何)"
 )
+_BUTTON_QUESTION = re.compile(
+    r"(?:哪(?:一?[个颗]|种)?(?:颜色的?)?|什么颜色的?)(?:按钮|按键|键)"
+    r"|(?:拍照|快门|语音|麦克风)(?:按钮|按键|键)(?:在哪|在什么位置|是哪个)"
+)
+_VOICE_OR_CAMERA = re.compile(r"说话|对话|聊天|语音|录音|麦克风|拍照|拍摄|照相|快门|相机")
 _DEVICE_STATUS_QUERY = re.compile(
     r"(?:(?:请|帮我|麻烦|给我)\s*)*"
     r"(?:(?:查看|查询|查一下|查|告诉我)(?:一下)?(?:当前|现在)?"
@@ -239,6 +244,10 @@ def extract_music_query(text):
 
 def photo_without_capture(text):
     return bool(_PHOTO_WITHOUT_CAPTURE.search(text))
+
+
+def device_button_question(text):
+    return bool(_BUTTON_QUESTION.search(text) and _VOICE_OR_CAMERA.search(text))
 
 
 def explicit_tool_name(text):
