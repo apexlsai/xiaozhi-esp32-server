@@ -294,7 +294,7 @@ async def test_greeting_skips_embedding_and_tools(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_embedding_miss_enables_device_tool_chat(chat_conn, monkeypatch):
+async def test_embedding_miss_enters_generation_without_tool_selection(chat_conn, monkeypatch):
     from core.handle import intentHandler
 
     guide = SimpleNamespace(classify_embedding_intent=AsyncMock(return_value=None))
@@ -306,7 +306,7 @@ async def test_embedding_miss_enables_device_tool_chat(chat_conn, monkeypatch):
     handled = await intentHandler.handle_user_intent(chat_conn, "现在音量是多少？")
 
     assert handled is False
-    assert chat_conn.ksz_embedding_use_tools is True
+    assert chat_conn.ksz_embedding_use_tools is False
 
 
 def test_route_hint_is_consumed_once(monkeypatch):
@@ -432,3 +432,103 @@ async def test_edition_clarification_speaks_without_reporting_a_search(chat_conn
     speak.assert_called_once_with(chat_conn, clarification)
     report_tool.assert_not_called()
     assert chat_conn.dialogue.dialogue[-1].content == question
+
+@pytest.mark.asyncio
+async def test_device_manual_and_photo_use_individual_embedding_examples(monkeypatch):
+    classifier = EmbeddingIntentClassifier({"base_url": "https://embedding.test"})
+    classifier.examples = {
+        "device_manual": ["触点", "租借"],
+        "take_photo": ["拍照", "拍摄展品"],
+        "web_search": ["新闻"],
+    }
+    vectors = {
+        "触点": [1.0, 0.0, 0.0],
+        "租借": [0.0, 1.0, 0.0],
+        "拍照": [0.0, 0.0, 1.0],
+        "拍摄展品": [0.0, 0.6, 0.8],
+        "新闻": [0.0, -1.0, 0.0],
+        "金属接点有什么用": [1.0, 0.0, 0.0],
+        "我想留个影": [0.0, 0.0, 1.0],
+    }
+
+    async def embed(texts):
+        return [vectors[text] for text in texts]
+
+    monkeypatch.setattr(classifier, "_embed", embed)
+    tools = {"web_search", "self_camera_take_photo"}
+    manual = await classifier.classify("金属接点有什么用", tools)
+    assert manual["route"] == "direct_answer"
+    assert "function_call" not in manual
+    photo = await classifier.classify("我想留个影", tools)
+    assert photo["function_call"]["name"] == "self_camera_take_photo"
+
+@pytest.mark.asyncio
+async def test_search_and_rag_run_concurrently_and_attach_ticket(monkeypatch):
+    search_started = asyncio.Event()
+    rag_started = asyncio.Event()
+
+    async def search(conn, call):
+        search_started.set()
+        await rag_started.wait()
+        return ActionResponse(Action.REQLLM, result="搜索事实")
+
+    async def rag(conn, question):
+        rag_started.set()
+        await search_started.wait()
+        assert question == "设备功能"
+        return {"ticket": "prepared-turn", "has_rag": True}
+
+    monkeypatch.setattr(integration, "prepare_rag", rag)
+    conn = SimpleNamespace(func_handler=SimpleNamespace(
+        has_tool=lambda name: True, handle_llm_function_call=search,
+    ))
+    result = await asyncio.wait_for(integration.execute_embedding_tool(
+        conn, {"name": "web_search", "arguments": {"query": "设备功能"}}, "设备功能",
+    ), timeout=1)
+    assert result.result == "搜索事实"
+    assert result.ksz_rag_ticket == "prepared-turn"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", [Action.ERROR, Action.RESPONSE, Action.NOTFOUND])
+async def test_search_failure_keeps_available_rag(monkeypatch, action):
+    async def search(conn, call):
+        return ActionResponse(action, response="搜索失败")
+
+    monkeypatch.setattr(integration, "prepare_rag", AsyncMock(return_value={
+        "ticket": "prepared-turn", "has_rag": True,
+    }))
+    conn = SimpleNamespace(func_handler=SimpleNamespace(
+        has_tool=lambda name: True, handle_llm_function_call=search,
+    ))
+    result = await integration.execute_embedding_tool(
+        conn, {"name": "web_search", "arguments": {"query": "设备功能"}}, "设备功能",
+    )
+    assert result.action == Action.REQLLM
+    assert json.loads(result.result)["status"] == "error"
+    assert result.ksz_rag_ticket == "prepared-turn"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("question", "expected"), [
+    ("你有哪些主要功能呢", "device_services"),
+    ("你有天气功能吗", "device_services"),
+    ("你能播放音乐吗", "device_services"),
+    ("查看一下天气", "get_weather"),
+    ("播放音乐", "play_music"),
+])
+async def test_service_questions_do_not_execute_tools(monkeypatch, question, expected):
+    classifier = EmbeddingIntentClassifier({"base_url": "https://embedding.test"})
+    classifier.examples = {
+        "device_services": ["你有哪些主要功能呢", "你有天气功能吗", "你能播放音乐吗"],
+        "weather": ["查看一下天气"],
+        "play_music": ["播放音乐"],
+    }
+    vectors = {
+        example: vector
+        for examples, vector in zip(classifier.examples.values(), ([1, 0, 0], [0, 1, 0], [0, 0, 1]))
+        for example in examples
+    }
+    monkeypatch.setattr(classifier, "_embed", AsyncMock(side_effect=lambda texts: [vectors[text] for text in texts]))
+    result = await classifier.classify(question, {"get_weather", "play_music", "web_search"})
+    assert (result.get("route") or result["function_call"]["name"]) == expected

@@ -42,6 +42,7 @@ from .prompt_owner import agent_owned, configured_context_turns, internal_turn, 
 from .role_patch import handle_profile_change, handle_role_rebind, observe_opening_profile, on_hello as role_on_hello
 from .runtime import GuideRuntime
 from .search_followup import edition_search_intent
+from .search_parallel import prepare_rag
 from .settings import GuideSettings
 from .vision import vision_message, vision_read_timeout
 from .intent_embedding import (
@@ -239,8 +240,8 @@ async def classify_embedding_intent(conn, text):
             result = await classifier.classify(intent_text, available, language, search_tool)
         else:
             result = None
-        if result and result.get("route") == "direct_answer":
-            conn.ksz_route = "direct_answer"
+        if result and result.get("route") in {"direct_answer", "museum_rag", "device_services"}:
+            conn.ksz_route = result["route"]
             conn.ksz_route_version = 1
             conn.ksz_route_confidence = result.get("confidence", 0.0)
             conn.ksz_route_margin = result.get("margin", 0.0)
@@ -266,7 +267,7 @@ async def classify_embedding_intent(conn, text):
     return json.dumps(result, ensure_ascii=False) if result is not None else None
 
 
-async def execute_embedding_tool(conn, call):
+async def execute_embedding_tool(conn, call, question=None):
     handler = conn.func_handler
     if call["name"] not in ONLINE_SEARCH_TOOLS:
         return await handler.handle_llm_function_call(conn, call)
@@ -277,7 +278,24 @@ async def execute_embedding_tool(conn, call):
         arguments = json.loads(arguments) if arguments else {}
     if not isinstance(arguments, dict) or not arguments.get("query"):
         return ActionResponse(Action.RESPONSE, response="您想搜索什么？")
-    return await handler.handle_llm_function_call(conn, call)
+    if question is None:
+        return await handler.handle_llm_function_call(conn, call)
+    result, prepared = await asyncio.gather(
+        handler.handle_llm_function_call(conn, call),
+        prepare_rag(conn, question),
+        return_exceptions=True,
+    )
+    if isinstance(result, Exception):
+        result = ActionResponse(Action.ERROR, response="联网搜索暂时失败")
+    if isinstance(prepared, dict):
+        if prepared.get("has_rag") and (result is None or result.action != Action.REQLLM):
+            result = ActionResponse(Action.REQLLM, result=json.dumps({
+                "status": "error", "tool": call["name"],
+                "message": "联网搜索暂时失败",
+            }, ensure_ascii=False))
+        if result is not None and result.action == Action.REQLLM:
+            result.ksz_rag_ticket = prepared["ticket"]
+    return result
 
 
 def tool_reply_unavailable(conn):
@@ -288,7 +306,7 @@ def tool_reply_unavailable(conn):
     }.get(response_language(conn), "暂时无法整理查询结果，请稍后再试。")
 
 
-def answer_embedding_tool(conn, call, question, evidence):
+def answer_embedding_tool(conn, call, question, evidence, *, rag_ticket=None, stream=False):
     conn.dialogue.put(Message(role="assistant", tool_calls=[{
         "id": call["id"], "type": "function",
         "function": {"name": call["name"], "arguments": call["arguments"]},
@@ -299,9 +317,13 @@ def answer_embedding_tool(conn, call, question, evidence):
     ))
     trim_connection(conn)
     messages, extra_body = conn._prepare_llm_request(question, conn.sentence_id, depth=5)
-    return "".join(conn.llm.response(
+    if rag_ticket:
+        extra_body["ksz_rag_ticket"] = rag_ticket
+        extra_body.setdefault("session_id", conn.session_id)
+    response = conn.llm.response(
         conn.session_id, messages, extra_body=extra_body, **response_options(conn),
-    )) or None
+    )
+    return response if stream else "".join(response) or None
 
 
 def create_runtime(server):
@@ -536,7 +558,15 @@ def filter_context(conn, values):
             model = None
         if model:
             result["device_model"] = model
-    if runtime is None:
+    if getattr(conn, "ksz_route", None) == "device_services":
+        handler = getattr(conn, "func_handler", None)
+        has_tool = getattr(handler, "has_tool", None)
+        if callable(has_tool) and getattr(handler, "finish_init", True) is True:
+            result["ksz_service_tools"] = [name for name in (
+                "get_weather", "get_news_from_newsnow", "play_music", "random_joke",
+                "self_camera_take_photo", *ONLINE_SEARCH_TOOLS,
+            ) if has_tool(name)]
+    if runtime is None and getattr(conn, "ksz_route", None) != "device_services":
         return result
     for key in ("ksz_route", "ksz_route_version", "ksz_route_confidence", "ksz_route_margin"):
         value = getattr(conn, key, None)
