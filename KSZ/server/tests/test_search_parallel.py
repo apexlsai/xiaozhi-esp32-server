@@ -463,6 +463,41 @@ async def test_device_manual_and_photo_use_individual_embedding_examples(monkeyp
     photo = await classifier.classify("我想留个影", tools)
     assert photo["function_call"]["name"] == "self_camera_take_photo"
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("question", "expected"), [
+    ("看看馆里的青铜器", "museum_rag"),
+    ("有宋代书画吗", "museum_rag"),
+    ("看看古钱币", "museum_rag"),
+    ("这个博物馆里面有什么藏品", "exhibit_catalog"),
+])
+async def test_collection_kinds_match_individual_examples_like_the_manual(monkeypatch, question, expected):
+    classifier = EmbeddingIntentClassifier({"base_url": "https://embedding.test"})
+    classifier.examples = {
+        "museum_rag": ["青铜器", "书画", "唐代", "宋代", "钱币"],
+        "exhibit_catalog": ["有什么藏品"],
+        "web_search": ["新闻"],
+        "device_manual": ["触点"],
+    }
+    vectors = {
+        "青铜器": [1.0, 0.0, 0.0, 0.0],
+        "书画": [0.0, 1.0, 0.0, 0.0],
+        "唐代": [0.0, 0.0, 1.0, 0.0],
+        "宋代": [0.0, 0.0, 0.0, 1.0],
+        "钱币": [0.0, 0.0, 0.0, -1.0],
+        "有什么藏品": [0.6, 0.8, 0.0, 0.0],
+        "新闻": [-1.0, 0.0, 0.0, 0.0],
+        "触点": [0.0, -1.0, 0.0, 0.0],
+        "看看馆里的青铜器": [1.0, 0.0, 0.0, 0.0],
+        "有宋代书画吗": [0.0, 0.0, 0.0, 1.0],
+        "看看古钱币": [0.0, 0.0, 0.0, -1.0],
+        "这个博物馆里面有什么藏品": [0.6, 0.8, 0.0, 0.0],
+    }
+    monkeypatch.setattr(classifier, "_embed", AsyncMock(side_effect=lambda texts: [vectors[text] for text in texts]))
+    result = await classifier.classify(question, {"web_search"})
+    assert result["route"] == expected
+    assert "function_call" not in result
+
 @pytest.mark.asyncio
 async def test_search_and_rag_run_concurrently_and_attach_ticket(monkeypatch):
     search_started = asyncio.Event()

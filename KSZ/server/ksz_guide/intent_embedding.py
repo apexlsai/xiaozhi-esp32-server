@@ -47,6 +47,9 @@ DEFAULT_EXAMPLES = {
         "深圳的APEC会议结束了吗",
         "搜索一下深圳市康硕展人工智能科技有限公司",
         "搜索一下黄仁勋离开英伟达的新闻",
+        "查一下唐代考古的最新新闻",
+        "搜索宋代书画最近的拍卖消息",
+        "青铜器最近有什么新闻",
     ],
     "device_services": [
         "功能", "功能介绍", "功能说明", "用途", "你会什么", "你能做什么",
@@ -158,13 +161,43 @@ DEFAULT_EXAMPLES = {
         "继续介绍这个展品",
         "刚才没讲完，请继续",
     ],
+    "exhibit_catalog": [
+        "这个博物馆里面有什么藏品",
+        "看看这个博物馆里面有什么藏品",
+        "这个博物馆有哪些藏品",
+        "馆里有哪些展品",
+        "这里有什么",
+        "有什么藏品",
+        "给我说说一两件藏品",
+        "介绍几件馆藏",
+        "本馆藏品有多少件",
+    ],
     "museum_rag": [
         "这个展品是什么年代的",
         "介绍一下眼前的文物",
         "这个展厅有什么历史背景",
         "讲讲这件藏品的用途",
         "帮我查一下本馆有没有一件叫青铜鼎的藏品",
-        "这个博物馆有哪些藏品",
+        "给我说一下这个编钟",
+        "馆里有青铜器吗",
+        "看看青铜器",
+        "有没有青铜器",
+        "青铜器",
+        "馆里有书画吗",
+        "看看书画",
+        "有没有书法和绘画",
+        "书画",
+        "有唐代的文物吗",
+        "看看唐代的藏品",
+        "唐代",
+        "有宋代的文物吗",
+        "看看宋代的藏品",
+        "宋代",
+        "馆里有钱币吗",
+        "看看古钱币",
+        "钱币",
+        "有瓷器吗",
+        "有玉器吗",
     ],
     "general_chat": [
         "你好",
@@ -549,7 +582,7 @@ class EmbeddingIntentClassifier:
                 offset += len(self.examples[name])
                 mean = [sum(vector[index] for vector in values) / len(values) for index in range(len(values[0]))]
                 references[name] = _normalize(mean)
-                if name in {"device_manual", "device_services", "take_photo", "weather", "play_music"}:
+                if name in {"device_manual", "device_services", "take_photo", "weather", "play_music", "museum_rag", "exhibit_catalog"}:
                     self._example_references[name] = values
             self._references = references
             return references
@@ -634,9 +667,9 @@ class EmbeddingIntentClassifier:
                 margin = max(margin, self.margin_threshold)
 
         search_intent = name in ONLINE_SEARCH_INTENTS
-        if name in {"general_chat", "device_manual", "device_services", "museum_rag"} or (search_intent and search_tool is None):
+        if name in {"general_chat", "device_manual", "device_services", "museum_rag", "exhibit_catalog"} or (search_intent and search_tool is None):
             return {
-                "route": name if name in {"museum_rag", "device_services"} else "direct_answer",
+                "route": name if name in {"museum_rag", "device_services", "exhibit_catalog"} else "direct_answer",
                 "confidence": round(max(0.0, min(1.0, score)), 4),
                 "margin": round(max(0.0, min(1.0, margin)), 4),
             }
