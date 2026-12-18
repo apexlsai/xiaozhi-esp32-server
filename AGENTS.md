@@ -24,6 +24,10 @@
 
 # 项目规范（Override）
 
+## 实时语音 Agent 核心架构
+
+与 Museum Guide Agent 统一遵循 **三层 Embedding 意图识别 → 并行工具层 → 一层 LLM 统一生成回答**。意图识别后，本轮命中的 RAG、联网搜索及其他独立工具必须并发执行，工具结果汇合后由单层 LLM 统一流式生成。未经用户明确授权，禁止新增意图判断层、模型调用或事实审核层。信源优先级只用于结果汇合后的处理，禁止据此触发补查。
+
 ## KSZAI Agent 协作说明
 
 本仓库是 [xiaozhi-esp32-server](https://github.com/xinnan-tech/xiaozhi-esp32-server) 的 KSZ Fork。凡是不同于上游的开发、部署、配置和文档，均以 [`KSZ/`](KSZ/) 为唯一基地；不要将 KSZ 专用内容混入上游通用文件。

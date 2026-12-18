@@ -635,9 +635,9 @@ class EmbeddingIntentClassifier:
                 margin = max(margin, self.margin_threshold)
 
         search_intent = name in ONLINE_SEARCH_INTENTS
-        if name in {"general_chat", "device_manual"} or (search_intent and search_tool is None):
+        if name in {"general_chat", "device_manual", "museum_rag"} or (search_intent and search_tool is None):
             return {
-                "route": "direct_answer",
+                "route": "museum_rag" if name == "museum_rag" else "direct_answer",
                 "confidence": round(max(0.0, min(1.0, score)), 4),
                 "margin": round(max(0.0, min(1.0, margin)), 4),
             }

@@ -294,7 +294,7 @@ async def test_greeting_skips_embedding_and_tools(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_embedding_miss_enables_device_tool_chat(chat_conn, monkeypatch):
+async def test_embedding_miss_enters_generation_without_tool_selection(chat_conn, monkeypatch):
     from core.handle import intentHandler
 
     guide = SimpleNamespace(classify_embedding_intent=AsyncMock(return_value=None))
@@ -306,7 +306,7 @@ async def test_embedding_miss_enables_device_tool_chat(chat_conn, monkeypatch):
     handled = await intentHandler.handle_user_intent(chat_conn, "现在音量是多少？")
 
     assert handled is False
-    assert chat_conn.ksz_embedding_use_tools is True
+    assert chat_conn.ksz_embedding_use_tools is False
 
 
 def test_route_hint_is_consumed_once(monkeypatch):
@@ -461,3 +461,49 @@ async def test_device_manual_and_photo_use_individual_embedding_examples(monkeyp
     assert "function_call" not in manual
     photo = await classifier.classify("我想留个影", tools)
     assert photo["function_call"]["name"] == "self_camera_take_photo"
+
+@pytest.mark.asyncio
+async def test_search_and_rag_run_concurrently_and_attach_ticket(monkeypatch):
+    search_started = asyncio.Event()
+    rag_started = asyncio.Event()
+
+    async def search(conn, call):
+        search_started.set()
+        await rag_started.wait()
+        return ActionResponse(Action.REQLLM, result="搜索事实")
+
+    async def rag(conn, question):
+        rag_started.set()
+        await search_started.wait()
+        assert question == "设备功能"
+        return {"ticket": "prepared-turn", "has_rag": True}
+
+    monkeypatch.setattr(integration, "prepare_rag", rag)
+    conn = SimpleNamespace(func_handler=SimpleNamespace(
+        has_tool=lambda name: True, handle_llm_function_call=search,
+    ))
+    result = await asyncio.wait_for(integration.execute_embedding_tool(
+        conn, {"name": "web_search", "arguments": {"query": "设备功能"}}, "设备功能",
+    ), timeout=1)
+    assert result.result == "搜索事实"
+    assert result.ksz_rag_ticket == "prepared-turn"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", [Action.ERROR, Action.RESPONSE, Action.NOTFOUND])
+async def test_search_failure_keeps_available_rag(monkeypatch, action):
+    async def search(conn, call):
+        return ActionResponse(action, response="搜索失败")
+
+    monkeypatch.setattr(integration, "prepare_rag", AsyncMock(return_value={
+        "ticket": "prepared-turn", "has_rag": True,
+    }))
+    conn = SimpleNamespace(func_handler=SimpleNamespace(
+        has_tool=lambda name: True, handle_llm_function_call=search,
+    ))
+    result = await integration.execute_embedding_tool(
+        conn, {"name": "web_search", "arguments": {"query": "设备功能"}}, "设备功能",
+    )
+    assert result.action == Action.REQLLM
+    assert json.loads(result.result)["status"] == "error"
+    assert result.ksz_rag_ticket == "prepared-turn"

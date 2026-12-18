@@ -85,6 +85,9 @@ RUN git apply --check /tmp/mimo-streaming.patch && git apply /tmp/mimo-streaming
 COPY KSZ/patches/device-mcp-brightness-floor.patch /tmp/device-mcp-brightness-floor.patch
 RUN git apply --check /tmp/device-mcp-brightness-floor.patch && git apply /tmp/device-mcp-brightness-floor.patch
 
+COPY KSZ/patches/parallel-tool-layer.patch /tmp/parallel-tool-layer.patch
+RUN git apply --check /tmp/parallel-tool-layer.patch && git apply /tmp/parallel-tool-layer.patch
+
 FROM ghcr.io/xinnan-tech/xiaozhi-esp32-server:server-base
 
 COPY main/xiaozhi-server/requirements.txt .
