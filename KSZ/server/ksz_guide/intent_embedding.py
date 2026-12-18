@@ -19,6 +19,8 @@ def normalize_intent_text(text):
 DEFAULT_EXAMPLES = {
     "weather": [
         "今天的天气怎么样",
+        "查看一下天气",
+        "看看今天的天气",
         "萍乡明天会下雨吗",
         "查一下广州现在的气温",
         "查一下深圳天气",
@@ -46,7 +48,105 @@ DEFAULT_EXAMPLES = {
         "搜索一下深圳市康硕展人工智能科技有限公司",
         "搜索一下黄仁勋离开英伟达的新闻",
     ],
+    "device_services": [
+        "功能", "功能介绍", "功能说明", "用途", "你会什么", "你能做什么",
+        "你有什么功能", "你都有些什么功能", "你有哪些主要功能呢", "你有哪些其他功能吗",
+        "你有其他哪些功能", "还有什么其他功能吗", "还有哪些服务",
+        "你都有哪些服务", "你有天气功能吗", "可以查天气吗",
+        "你支持播报新闻吗", "你能播放音乐吗", "播放音乐是你的功能吗",
+        "除了导览你还能做什么", "我可以用它来有什么娱乐活动吗",
+        "这台设备有哪些功能特点", "这台设备支持哪些功能",
+        "这个导览机有哪些功能和用途", "支持哪些语言和交互方式",
+        "这个设备能拍照吗", "What can you do?", "Do you have a weather feature?",
+        "この案内端末にはどんな機能がありますか？", "이 안내 기기에는 어떤 기능이 있나요?",
+    ],
+    "device_manual": [
+        "前置摄像头是做什么用的",
+        "设备的摄像头和感应器有什么作用",
+        "摄像头和屏幕有什么功能",
+        "电源接口在哪里，充电接口在机身哪一侧",
+        "租借设备怎么交押金，押金怎么退",
+        "设备触点如何使用",
+        "在哪里取机器和还设备",
+        "使用说明",
+        "说明书",
+        "设备",
+        "导览机",
+        "租借",
+        "归还",
+        "设备租借",
+        "租借导览机",
+        "归还设备",
+        "按钮",
+        "按键",
+        "屏幕",
+        "充电",
+        "触点",
+        "充电触点",
+        "机身接口",
+        "这台设备怎么租借和使用",
+        "我怎么归还这台租来的设备",
+        "在哪租导览机，还设备需要怎么办",
+        "租借设备要交押金吗，如何办理归还",
+        "这台机器怎么开机或关机",
+        "设备怎么充电，充电口在哪",
+        "导览机没电了怎么办",
+        "这台设备屏幕能触摸吗",
+        "机身上这些按钮都是做什么用的",
+        "前面的按键有什么作用",
+        "屏幕下方的圆形按钮怎么操作",
+        "这个设备上面的六个触点是什么",
+        "机身背面的金属触点和接点有什么作用",
+        "上面这几个金属接点是干什么的",
+        "这些触点是用来充电还是连接底座的",
+        "看看使用说明，上面的金属触点有什么功能",
+        "设备底部的接口怎么用",
+        "怎么调设备音量或屏幕亮度",
+        "怎么选择菜单、语言和讲解角色",
+        "设备坏了、卡顿、无法开机怎么办",
+        "屏幕显示异常，设备充不了电怎么办",
+        "拍照键在哪里，怎么自己按键拍照",
+        "这台设备的相机功能怎么使用",
+        "如何操作导览机的拍照功能",
+        "我应该按哪个键和你说话",
+        "音量键",
+        "音量键在哪里，哪个按键是调音量的",
+        "在哪里归还导览机，机器用完了怎么还",
+        "租借机器要怎么还机",
+        "在哪里还机器",
+        "怎么拍照",
+        "我怎么拍照",
+        "拍照按钮有什么用",
+        "怎么使用照相功能",
+        "拍照模式如何操作",
+        "取机还机",
+        "借用设备",
+        "设备押金",
+        "屏幕下方的按键",
+    ],
     "take_photo": [
+        "请拍摄眼前的文物",
+        "用摄像头帮我拍下这个屏幕",
+        "帮我把这块屏幕拍下来",
+        "你帮我拍下这块屏幕",
+        "把镜头前的东西拍下来",
+        "拍照",
+        "照相",
+        "拍摄",
+        "拍一下",
+        "帮我拍个照",
+        "现在拍一张照片",
+        "拍张图看看眼前的东西",
+        "用摄像头识别这个展品",
+        "拍照看看这是什么",
+        "给我拍照并讲解",
+        "再拍一次",
+        "拍个照",
+        "请拍照",
+        "帮我拍拍",
+        "请拍一个照片",
+        "给我拍一张照片",
+        "拍下这个东西",
         "拍张照片看看这是什么",
         "请拍照识别眼前的展品",
         "拍一下当前看到的东西",
@@ -76,9 +176,14 @@ DEFAULT_EXAMPLES = {
     ],
     "play_music": [
         "播放一首音乐",
+        "播放音乐",
+        "放音乐",
+        "放歌",
+        "播放歌曲",
         "放点音乐",
         "来一首轻松的歌",
         "我想听歌",
+        "播放歌曲廉颇老矣尚能饭否",
     ],
     "movie_search": [
         "最近有什么好看的电影",
@@ -204,7 +309,14 @@ _SEARCH_COMMAND = (
     r"(?:联网|上网|网页|网络)(?:搜索|查询|检索|搜|查)|搜索|搜一搜|搜一下|搜下|检索)"
     r"(?:一下|一搜|一查|下)?"
 )
-_MUSIC_COMMAND = r"(?:播放(?:一首)?|放(?:一首|点)|来一首|来首|(?:我想)?听(?:一首|点|歌|音乐))"
+_MUSIC_COMMAND = (
+    r"(?:(?:请|帮我|给我)?播放(?:一[首支]|点)?(?:歌曲|音乐|歌)?"
+    r"|(?:请|帮我|给我)?放(?:一[首支]|点)?(?:歌曲|音乐|歌)"
+    r"|来(?:一[首支]|点)(?:歌曲|音乐|歌)"
+    r"|(?:我想)?听(?:一[首支]|点)?(?:歌曲|音乐|歌))"
+)
+_MUSIC_FILLER = re.compile(r"^(?:歌曲|音乐|歌)?[《「『]?|[》」』]$")
+_MUSIC_EMPTY = {"", "音乐", "歌", "歌曲", "去", "吧", "呀", "啊", "一下"}
 _PHOTO_COMMAND = re.compile(
     r"(?:(?:小智|你好|您好|请|你|能不能|可以|麻烦|帮我|给我|现在|先|再)[，,\s]*)*"
     r"(?:拍(?:(?:一张|张|个)?照(?:片)?|摄|一下|下)|照相|重拍|重新拍)(?:一下|吧|好吗|可以吗)?"
@@ -238,8 +350,19 @@ def extract_search_query(text):
 
 
 def extract_music_query(text):
-    query = re.sub(_SEARCH_PREFIX + _MUSIC_COMMAND, "", text).strip(" ，,。.!！？?")
-    return "random" if query in {"", "音乐", "歌", "歌曲"} else query
+    query = re.sub(_SEARCH_PREFIX + _MUSIC_COMMAND, "", text)
+    query = _MUSIC_FILLER.sub("", query).strip(" ，,。.!！？?《》\"'")
+    return "random" if query in _MUSIC_EMPTY else query
+
+
+_LLM_HIDDEN_TOOLS = frozenset({"play_music"})
+
+
+def llm_tool_definitions(functions):
+    return [
+        item for item in functions or []
+        if (item.get("function") or {}).get("name") not in _LLM_HIDDEN_TOOLS
+    ]
 
 
 def photo_without_capture(text):
@@ -353,6 +476,7 @@ class EmbeddingIntentClassifier:
         self.timeout = _number(config.get("timeout"), 8.0)
         self.examples = self._load_examples(config.get("examples"))
         self._references = None
+        self._example_references = {}
         self._device_references = None
         self._lock = asyncio.Lock()
 
@@ -425,6 +549,8 @@ class EmbeddingIntentClassifier:
                 offset += len(self.examples[name])
                 mean = [sum(vector[index] for vector in values) / len(values) for index in range(len(values[0]))]
                 references[name] = _normalize(mean)
+                if name in {"device_manual", "device_services", "take_photo", "weather", "play_music"}:
+                    self._example_references[name] = values
             self._references = references
             return references
 
@@ -479,18 +605,28 @@ class EmbeddingIntentClassifier:
         name = explicit_name
         score = 1.0 if explicit_name else 0.0
         margin = 1.0 if explicit_name else 0.0
-        if not name:
-            references = await self._references_ready()
-            query = (await self._embed([text]))[0]
+        if not name or name in {"weather", "play_music"}:
+            try:
+                references = await self._references_ready()
+                query = (await self._embed([text]))[0]
+            except (httpx.HTTPError, OSError, ValueError):
+                if not explicit_name:
+                    raise
+                references = {}
             ranked = sorted(
-                ((label, _cosine(query, vector)) for label, vector in references.items()),
+                ((label, max(_cosine(query, example) for example in self._example_references[label])
+                  if label in self._example_references else _cosine(query, vector))
+                 for label, vector in references.items()),
                 key=lambda item: item[1],
                 reverse=True,
             )
-            name, score = ranked[0]
+            best_name, best_score = ranked[0] if ranked else (explicit_name, 0.0)
             second_score = ranked[1][1] if len(ranked) > 1 else -1
-            margin = score - second_score
-            if score < self.threshold or margin < self.margin_threshold:
+            best_margin = best_score - second_score
+            confident = best_score >= self.threshold and best_margin >= self.margin_threshold
+            if name is None or (best_name == "device_services" and confident):
+                name, score, margin = best_name, best_score, best_margin
+            if not explicit_name and not confident:
                 if search_tool is None:
                     return None
                 name = search_tool
@@ -498,9 +634,9 @@ class EmbeddingIntentClassifier:
                 margin = max(margin, self.margin_threshold)
 
         search_intent = name in ONLINE_SEARCH_INTENTS
-        if name == "general_chat" or (search_intent and search_tool is None):
+        if name in {"general_chat", "device_manual", "device_services", "museum_rag"} or (search_intent and search_tool is None):
             return {
-                "route": "direct_answer",
+                "route": name if name in {"museum_rag", "device_services"} else "direct_answer",
                 "confidence": round(max(0.0, min(1.0, score)), 4),
                 "margin": round(max(0.0, min(1.0, margin)), 4),
             }

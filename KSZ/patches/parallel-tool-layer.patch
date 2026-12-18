@@ -1,0 +1,93 @@
+--- a/core/handle/intentHandler.py
++++ b/core/handle/intentHandler.py
+@@ -48,7 +48,7 @@
+             conn.sentence_id = str(uuid.uuid4().hex)
+             return await process_intent_result(conn, embedding_result, text)
+         if conn.intent_type == "embedding":
+-            conn.ksz_embedding_use_tools = True
++            conn.ksz_embedding_use_tools = False
+             return False
+ 
+     if conn.intent_type == "function_call":
+@@ -119,7 +119,7 @@
+             )
+             function_name = intent_data["function_call"]["name"]
+             if function_name == "continue_chat":
+-                if intent_data.get("route") == "direct_answer":
++                if intent_data.get("route") in {"direct_answer", "museum_rag", "device_services"}:
+                     conn.ksz_embedding_use_tools = False
+                 return False
+             if guide and guide.search_tool_disabled(conn, function_name):
+@@ -236,7 +236,7 @@
+                         if is_device_setting
+                         else run_vision_tool(conn, function_call_data, request_sentence_id, deadline)
+                         if is_camera
+-                        else guide.execute_embedding_tool(conn, function_call_data)
++                        else guide.execute_embedding_tool(conn, function_call_data, original_text)
+                         if conn.intent_type == "embedding"
+                         else conn.func_handler.handle_llm_function_call(conn, function_call_data)
+                     )
+@@ -270,14 +270,18 @@
+                             if conn.client_abort or conn.sentence_id != request_sentence_id:
+                                 return
+                             try:
+-                                llm_result = guide.answer_embedding_tool(
++                                stream = guide.answer_embedding_tool(
+                                     conn, function_call_data, original_text, text,
++                                    rag_ticket=getattr(result, "ksz_rag_ticket", None), stream=True,
++                                )
++                                speak_embedding_stream(
++                                    conn, stream, sentence_id=request_sentence_id,
++                                    start_turn=not search_feedback and not stream_camera,
+                                 )
+                             except Exception as error:
+                                 conn.logger.bind(tag=TAG).error(f"工具结果生成失败: {type(error).__name__}")
+-                                llm_result = None
+-                            if not conn.client_abort and conn.sentence_id == request_sentence_id:
+-                                speak_result(llm_result or guide.tool_reply_unavailable(conn))
++                                if not conn.client_abort and conn.sentence_id == request_sentence_id:
++                                    speak_result(guide.tool_reply_unavailable(conn))
+                         else:
+                             conn.dialogue.put(Message(role="tool", content=text))
+                             try:
+@@ -342,3 +346,40 @@
+         )
+     )
+     conn.dialogue.put(Message(role="assistant", content=text))
++
++def speak_embedding_stream(conn, stream, *, sentence_id, start_turn):
++    if conn.client_abort or conn.sentence_id != sentence_id:
++        return
++    if start_turn:
++        conn.tts.tts_text_queue.put(TTSMessageDTO(
++            sentence_id=sentence_id, sentence_type=SentenceType.FIRST, content_type=ContentType.ACTION,
++        ))
++    parser = EmotionStreamParser(enabled=(conn.features or {}).get("emoji", True))
++    parts = []
++    try:
++        for content in stream:
++            if conn.client_abort or conn.sentence_id != sentence_id:
++                return
++            if content:
++                cleaned = conn._queue_emotional_tts_text(parser, content, sentence_id)
++                if cleaned:
++                    parts.append(cleaned)
++    except Exception as error:
++        conn.logger.bind(tag=TAG).error(f"工具结果流式生成失败: {type(error).__name__}")
++    finally:
++        close = getattr(stream, "close", None)
++        if close:
++            close()
++    if conn.client_abort or conn.sentence_id != sentence_id:
++        return
++    if not parts:
++        fallback = guide.tool_reply_unavailable(conn)
++        cleaned = conn._queue_emotional_tts_text(parser, fallback, sentence_id)
++        if cleaned:
++            parts.append(cleaned)
++    answer = "".join(parts)
++    conn.tts.store_tts_text(sentence_id, answer)
++    conn.dialogue.put(Message(role="assistant", content=answer))
++    conn.tts.tts_text_queue.put(TTSMessageDTO(
++        sentence_id=sentence_id, sentence_type=SentenceType.LAST, content_type=ContentType.ACTION,
++    ))

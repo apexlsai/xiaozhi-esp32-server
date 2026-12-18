@@ -88,7 +88,7 @@ ORDER BY id;
 
 ### Embedding 意图识别
 
-Embedding 是设备意图识别的首层入口。`KSZ_INTENT_EMBEDDING_ENABLED` 默认开启，使用 `KSZ_INTENT_EMBEDDING_BASE_URL` 对用户文字分类，命中后直接路由天气、联网搜索、元宝搜索和拍照，工具结果再交给主 LLM 生成。未命中或服务不可用时才回退普通生成。
+Embedding 是设备意图识别的首层入口。`KSZ_INTENT_EMBEDDING_ENABLED` 默认开启，使用 `KSZ_INTENT_EMBEDDING_BASE_URL` 对用户文字分类，命中后直接路由天气、联网搜索、元宝搜索和拍照，搜索与 Agent 的 RAG 检索并发执行，汇合本轮工具结果后交给主 LLM 统一流式生成。未命中或服务不可用时进入普通生成。
 
 明确说“搜索”时，小智并行执行已启用的元宝和网页搜索。电影、音乐推荐、附近餐饮和新闻等外部信息由网页搜索查询；点歌使用本地音乐插件。附近查询使用设备已核实的城市。工具按实际执行显示 `% yuanbao_search`、`% web_search` 等标记，馆藏检索显示 `% RAG`。外部工具的结果通过 `role=tool` 交给 Agent，回复依据本轮查到的内容。
 

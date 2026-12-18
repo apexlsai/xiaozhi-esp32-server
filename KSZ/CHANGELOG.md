@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+### 修复
+
+- 联网搜索与 Agent RAG 准备并发执行，汇合后单次流式生成。Embedding 模式未命中时直接生成，不交给 LLM 再选择工具。
+- 通过 Embedding 区分服务咨询与设备操作。询问功能时检索已发布的服务清单，查询天气及播放音乐仍由对应工具执行。
+- 增加设备说明书 Embedding 意图样例，覆盖触点、按键、屏幕、充电、租借与归还，命中后交由 Agent 说明书链路，拍照请求继续调用相机。
+- 播放音乐走 Embedding 明确路由（播放/放歌/放音乐/点歌名）；`function_call` 下补齐 TTS FIRST/LAST，避免只入队文件导致卡住。
+- 发给对话模型的工具列表去掉 `play_music`，避免「使用说明」等非点歌句被模型乱点播放。
+
 ## [0.2.2]
 
 - 同机部署 dev 时可使用独立的 Compose 项目、开发端口和 Redis 卷，复用 Manage 与 RAG。智控台可通过 `apexlsai.com:28002` 的 HTTP 或 HTTPS 入口直连。
