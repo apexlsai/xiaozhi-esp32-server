@@ -147,8 +147,8 @@ class DeviceAutoBindTest {
         report.getApplication().setName("museum-guide-simulator");
         report.getApplication().setIdfVersion("web");
         report.getApplication().setVersion("0.1.4.16");
-        report.getBoard().setName("museum-guide-simulator");
-        report.getBoard().setType("museum-guide-simulator-v0.1.4-16-g25ee634");
+        report.getBoard().setName("v0.1.4-16-g25ee634");
+        report.getBoard().setType("museum-guide-simulator");
         report.setChipModelName("Browser");
         report.setMacAddress(MAC);
 
@@ -156,8 +156,8 @@ class DeviceAutoBindTest {
         assertEquals("museum-guide-web-device", jdbc.queryForObject("SELECT board FROM ai_device", String.class));
         autoBind = new DeviceAutoBindService(devices, agents, attributes, redis, transactions, "", "", true);
         assertTrue(ota(report, MAC).has("websocket"));
-        assertEquals(report.getBoard().getType(), jdbc.queryForObject("SELECT board FROM ai_device", String.class));
-        assertEquals("museum-guide-simulator", jdbc.queryForObject("SELECT firmware_name FROM ai_device", String.class));
+        assertEquals("museum-guide-simulator", jdbc.queryForObject("SELECT board FROM ai_device", String.class));
+        assertEquals("v0.1.4-16-g25ee634", jdbc.queryForObject("SELECT firmware_name FROM ai_device", String.class));
         assertEquals("0.1.4.16", jdbc.queryForObject("SELECT app_version FROM ai_device", String.class));
         assertEquals("manual", jdbc.queryForObject("SELECT agent_id FROM ai_device", String.class));
         assertEquals(1, countDevices());

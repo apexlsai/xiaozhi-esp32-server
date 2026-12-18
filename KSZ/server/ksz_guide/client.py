@@ -125,6 +125,14 @@ class ManagementClient:
         cached = self.device_models.get(mac_address(mac))
         return cached[0] if cached and cached[1] > self.clock() else None
 
+    @staticmethod
+    def _mapping_board(board):
+        if isinstance(board, str) and (
+            board == "museum-guide-simulator" or board.startswith("museum-guide-simulator-")
+        ):
+            return "museum-guide-simulator"
+        return board
+
     async def sync_metadata(self, macs):
         if not self.metadata_config or not macs:
             return
@@ -163,7 +171,7 @@ class ManagementClient:
         result = await self._request("POST", "/devices/firmware-sync", json={
             "environment": self.environment,
             "devices": [
-                {"device_mac": mac, "board_type": fields.get("model"),
+                {"device_mac": mac, "board_type": self._mapping_board(fields.get("model")),
                  "firmware_name": fields.get("firmware_name"),
                  "firmware_version": fields.get("firmware_version")}
                 for mac, fields in metadata.items()

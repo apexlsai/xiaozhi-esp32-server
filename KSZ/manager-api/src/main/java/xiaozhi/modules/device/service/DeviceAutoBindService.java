@@ -3,6 +3,7 @@ package xiaozhi.modules.device.service;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 import org.apache.commons.lang3.StringUtils;
@@ -30,10 +31,11 @@ import xiaozhi.modules.device.entity.DeviceEntity;
 @Slf4j
 @Service
 public class DeviceAutoBindService {
+    private static final String SIMULATOR_BOARD = "museum-guide-simulator";
     private static final String LEGACY_SIMULATOR_BOARD = "museum-guide-web-device";
-    private static final String SIMULATOR_FIRMWARE_NAME = "museum-guide-simulator";
-    private static final Pattern SIMULATOR_BOARD = Pattern.compile(
-            SIMULATOR_FIRMWARE_NAME + "-(?:v[0-9]+\\.[0-9]+\\.[0-9]+[a-z0-9]*-[0-9]+-g)?[0-9a-f]{7,12}");
+    private static final Pattern LEGACY_VERSIONED_BOARD = Pattern.compile(
+            Pattern.quote(SIMULATOR_BOARD)
+                    + "-(?:v[0-9]+\\.[0-9]+\\.[0-9]+[a-z0-9]*-[0-9]+-g)?[0-9a-f]{7,12}");
 
     private final DeviceDao devices;
     private final AgentDao agents;
@@ -76,7 +78,7 @@ public class DeviceAutoBindService {
         }
         DeviceEntity existing = findDevice(mac);
         if (existing != null) {
-            if (isSimulatorBoard(existing.getBoard()) && isVersionedSimulatorReport(request, mac)) {
+            if (isSimulatorBoard(existing.getBoard()) && isSimulatorReport(request, mac)) {
                 updateSimulatorFirmware(existing, request);
             } else {
                 backfillFirmware(existing, request);
@@ -171,34 +173,36 @@ public class DeviceAutoBindService {
         }
     }
 
-    private boolean isVersionedSimulatorReport(DeviceReportReqDTO request, String mac) {
-        if (!simulatorOtaEnabled || !SIMULATOR_FIRMWARE_NAME.equals(firmwareName(request))
+    private boolean isSimulatorReport(DeviceReportReqDTO request, String mac) {
+        if (!simulatorOtaEnabled
                 || !"Browser".equals(request.getChipModelName()) || request.getApplication() == null
-                || !SIMULATOR_FIRMWARE_NAME.equals(request.getApplication().getName())
+                || !SIMULATOR_BOARD.equals(request.getApplication().getName())
                 || !"web".equals(request.getApplication().getIdfVersion())
                 || !mac.equalsIgnoreCase(request.getMacAddress())
                 || StringUtils.isNotBlank(request.getDeviceId()) && !mac.equalsIgnoreCase(request.getDeviceId())) {
             return false;
         }
-        String board = request.getBoard().getType();
+        String board = request.getBoard() == null ? null : request.getBoard().getType();
         String version = request.getApplication().getVersion();
-        return board != null && board.length() <= 50 && SIMULATOR_BOARD.matcher(board).matches()
+        return SIMULATOR_BOARD.equals(board)
                 && version != null && version.length() <= 20 && version.matches("[0-9]+(?:\\.[0-9]+){2,3}");
     }
 
     private static boolean isSimulatorBoard(String board) {
-        return board != null && (LEGACY_SIMULATOR_BOARD.equals(board) || SIMULATOR_BOARD.matcher(board).matches());
+        return SIMULATOR_BOARD.equals(board) || LEGACY_SIMULATOR_BOARD.equals(board)
+                || board != null && LEGACY_VERSIONED_BOARD.matcher(board).matches();
     }
 
     private void updateSimulatorFirmware(DeviceEntity device, DeviceReportReqDTO request) {
-        String board = request.getBoard().getType();
-        if (board.equals(device.getBoard()) && SIMULATOR_FIRMWARE_NAME.equals(device.getFirmwareName())) {
+        String name = firmwareName(request);
+        if (SIMULATOR_BOARD.equals(device.getBoard())
+                && Objects.equals(name, device.getFirmwareName())) {
             return;
         }
         try {
             devices.update(null, new LambdaUpdateWrapper<DeviceEntity>()
-                    .set(DeviceEntity::getBoard, board)
-                    .set(DeviceEntity::getFirmwareName, SIMULATOR_FIRMWARE_NAME)
+                    .set(DeviceEntity::getBoard, SIMULATOR_BOARD)
+                    .set(DeviceEntity::getFirmwareName, name)
                     .set(DeviceEntity::getAppVersion, request.getApplication().getVersion())
                     .eq(DeviceEntity::getId, device.getId())
                     .eq(DeviceEntity::getBoard, device.getBoard()));

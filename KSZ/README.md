@@ -543,7 +543,7 @@ ID 留空时按 `KSZ_OTA_AUTO_BIND_AGENT_NAME` 查找，默认值为 `儿童-韩
 
 固件名取设备上报的 `board.name`。已有设备的板型与 OTA 上报一致时可补录空缺固件名。通过 Manage Web 的「固件型号映射」按环境、`board.type` 和 `board.name` 配置设备型号。小智首次连接及后台同步通过已有管理中心凭据获取型号，成功匹配后传给 Museum Agent。只部署旧版 Manage 时沿用设备同步。
 
-开发环境的 OTA 接受浏览器模拟器上报的 `museum-guide-simulator-<Git 版本>` 板型及 `museum-guide-simulator` 固件名。已有模拟器通过开发 OTA 重连后更新型号，继续使用原有设备和智能体。智控台可为当前型号登记无固件文件的版本记录。模拟器随网页部署更新。
+模拟器板型固定为 `museum-guide-simulator`，Git 版本写在 `board.name`（固件名）。真机板型为 `ksz-traveler-esp32p4`。管理端只需这两条板型映射。`KSZ_SIMULATOR_OTA_ENABLED=true` 时，已登记的旧模拟器（`museum-guide-web-device` 或带版本后缀的板型）重连后更新为该板型，不改绑智能体。设备备注不要写进 `board.name`。
 
 已登记设备保持当前归属，手动改绑后重连不会返回临时智能体；即使临时目标后来被改名或删除，也不影响已有设备获取连接配置。连接前携带 `language_change` 或 `profile_change` 时，先完成首次登记，再沿用现有按钮选择逻辑。同一 MAC 并发首次上报只创建一条登记，不覆盖同时完成的手动绑定。
 
@@ -1024,7 +1024,9 @@ docker compose --profile mqtt ps xiaozhi-mqtt-gateway
 docker compose --profile mqtt logs --tail=100 xiaozhi-mqtt-gateway
 ```
 
-网关独立使用 Bridge 网络，其余服务继续使用 Host 网络。网关通过 Docker 的 `host-gateway` 访问宿主机 `8000`；宿主机防火墙须允许该容器访问服务端。设备网络须可达 MQTT TCP 和音频 UDP 端口；仅 HTTP 反向代理不能承载这两个入口。管理 API 映射为 `127.0.0.1:<MQTT_API_PORT>`，供 Host 网络的 manager-api 访问。
+生产默认：网关独立使用 Bridge 网络，其余服务使用 Host 网络。网关通过 Docker 的 `host-gateway` 访问宿主机 `8000`；宿主机防火墙须允许该容器访问服务端。设备网络须可达 MQTT TCP 和音频 UDP 端口；仅 HTTP 反向代理不能承载这两个入口。Host 网络下智控台访问管理 API 用 `127.0.0.1:<MQTT_API_PORT>`。当前生产网关容器名为 `xiaozhi-esp32-server-mqtt-prob`。
+
+`compose.dev.yml` 的 ksz-dev 把 web、server、网关放在同一 Bridge（`ksz-dev_default`）。智控台必须填网关容器名和容器内端口 `8007`，不能填宿主机映射 `127.0.0.1:28007`。当前开发网关容器名为 `xiaozhi-exp32-server-mqtt-dev`。
 
 镜像固定使用上游 [xiaozhi-mqtt-gateway](https://github.com/xinnan-tech/xiaozhi-mqtt-gateway/tree/93f026ad3a9a5572c9cf6ce651dd8fcf46fd2419) 提交 `93f026ad3a9a5572c9cf6ce651dd8fcf46fd2419`，校验源码归档 SHA256，通过 `npm ci` 使用提交的依赖锁。`qs` 使用兼容修复版本覆盖。构建文件、依赖及补丁均位于 `mqtt/`；升级网关时须同步更新提交、校验和、补丁及锁文件，并重新运行协议测试。
 
@@ -1044,7 +1046,7 @@ docker compose --profile mqtt build \
 | `server.mqtt_gateway` | `<MQTT_PUBLIC_HOST>:<MQTT_PORT>` |
 | `server.mqtt_signature_key` | 与网关 `MQTT_SIGNATURE_KEY` 完全一致 |
 | `server.udp_gateway` | `<MQTT_PUBLIC_HOST>:<MQTT_UDP_PORT>` |
-| `server.mqtt_manager_api` | `127.0.0.1:<MQTT_API_PORT>` |
+| `server.mqtt_manager_api` | 生产 Host：`127.0.0.1:<MQTT_API_PORT>`。ksz-dev：`xiaozhi-exp32-server-mqtt-dev:8007` |
 
 保留 `server.websocket` 和 `server.ota`；`server.internal_api` 仍为 KSZ 的 `http://127.0.0.1:8004`。视觉 `vision.url` 必须可被设备访问，不能使用网关内部地址 `host.docker.internal`；图片仍直接上传 HTTP 视觉接口，音频和字幕经网关返回。
 
