@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+### 变更
+
+- 模拟器板型统一为 `museum-guide-simulator`，Git 版本作为固件名；与真机 `ksz-traveler-esp32p4` 共两条映射。
+
+### 文档
+
+- ksz-dev 智控台 `server.mqtt_manager_api` 跟随现网关容器名（当前 `xiaozhi-exp32-server-mqtt-dev:8007`），生产仍为 Host 的 `127.0.0.1:8007`。
+
 ### 修复
 
 - 联网搜索与 Agent RAG 准备并发执行，汇合后单次流式生成。Embedding 模式未命中时直接生成，不交给 LLM 再选择工具。
