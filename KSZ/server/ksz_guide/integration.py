@@ -240,7 +240,7 @@ async def classify_embedding_intent(conn, text):
             result = await classifier.classify(intent_text, available, language, search_tool)
         else:
             result = None
-        if result and result.get("route") in {"direct_answer", "museum_rag"}:
+        if result and result.get("route") in {"direct_answer", "museum_rag", "device_services"}:
             conn.ksz_route = result["route"]
             conn.ksz_route_version = 1
             conn.ksz_route_confidence = result.get("confidence", 0.0)
@@ -558,7 +558,15 @@ def filter_context(conn, values):
             model = None
         if model:
             result["device_model"] = model
-    if runtime is None:
+    if getattr(conn, "ksz_route", None) == "device_services":
+        handler = getattr(conn, "func_handler", None)
+        has_tool = getattr(handler, "has_tool", None)
+        if callable(has_tool) and getattr(handler, "finish_init", True) is True:
+            result["ksz_service_tools"] = [name for name in (
+                "get_weather", "get_news_from_newsnow", "play_music", "random_joke",
+                "self_camera_take_photo", *ONLINE_SEARCH_TOOLS,
+            ) if has_tool(name)]
+    if runtime is None and getattr(conn, "ksz_route", None) != "device_services":
         return result
     for key in ("ksz_route", "ksz_route_version", "ksz_route_confidence", "ksz_route_margin"):
         value = getattr(conn, key, None)

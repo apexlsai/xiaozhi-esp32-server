@@ -507,3 +507,28 @@ async def test_search_failure_keeps_available_rag(monkeypatch, action):
     assert result.action == Action.REQLLM
     assert json.loads(result.result)["status"] == "error"
     assert result.ksz_rag_ticket == "prepared-turn"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("question", "expected"), [
+    ("你有哪些主要功能呢", "device_services"),
+    ("你有天气功能吗", "device_services"),
+    ("你能播放音乐吗", "device_services"),
+    ("查看一下天气", "get_weather"),
+    ("播放音乐", "play_music"),
+])
+async def test_service_questions_do_not_execute_tools(monkeypatch, question, expected):
+    classifier = EmbeddingIntentClassifier({"base_url": "https://embedding.test"})
+    classifier.examples = {
+        "device_services": ["你有哪些主要功能呢", "你有天气功能吗", "你能播放音乐吗"],
+        "weather": ["查看一下天气"],
+        "play_music": ["播放音乐"],
+    }
+    vectors = {
+        example: vector
+        for examples, vector in zip(classifier.examples.values(), ([1, 0, 0], [0, 1, 0], [0, 0, 1]))
+        for example in examples
+    }
+    monkeypatch.setattr(classifier, "_embed", AsyncMock(side_effect=lambda texts: [vectors[text] for text in texts]))
+    result = await classifier.classify(question, {"get_weather", "play_music", "web_search"})
+    assert (result.get("route") or result["function_call"]["name"]) == expected

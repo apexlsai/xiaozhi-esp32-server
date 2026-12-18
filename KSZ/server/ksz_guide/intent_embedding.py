@@ -19,6 +19,8 @@ def normalize_intent_text(text):
 DEFAULT_EXAMPLES = {
     "weather": [
         "今天的天气怎么样",
+        "查看一下天气",
+        "看看今天的天气",
         "萍乡明天会下雨吗",
         "查一下广州现在的气温",
         "查一下深圳天气",
@@ -46,33 +48,22 @@ DEFAULT_EXAMPLES = {
         "搜索一下深圳市康硕展人工智能科技有限公司",
         "搜索一下黄仁勋离开英伟达的新闻",
     ],
+    "device_services": [
+        "功能", "功能介绍", "功能说明", "用途", "你会什么", "你能做什么",
+        "你有什么功能", "你都有些什么功能", "你有哪些主要功能呢", "你有哪些其他功能吗",
+        "你有其他哪些功能", "还有什么其他功能吗", "还有哪些服务",
+        "你都有哪些服务", "你有天气功能吗", "可以查天气吗",
+        "你支持播报新闻吗", "你能播放音乐吗", "播放音乐是你的功能吗",
+        "除了导览你还能做什么", "我可以用它来有什么娱乐活动吗",
+        "这台设备有哪些功能特点", "这台设备支持哪些功能",
+        "这个导览机有哪些功能和用途", "支持哪些语言和交互方式",
+        "这个设备能拍照吗", "What can you do?", "Do you have a weather feature?",
+        "この案内端末にはどんな機能がありますか？", "이 안내 기기에는 어떤 기능이 있나요?",
+    ],
     "device_manual": [
         "前置摄像头是做什么用的",
         "设备的摄像头和感应器有什么作用",
-        "设备有什么特点",
-        "这台设备有哪些功能特点",
-        "这台机器有哪些能力和服务",
-        "你可以帮我做哪些事情",
-        "功能",
-        "功能介绍",
-        "功能说明",
-        "用途",
-        "功能和用途",
-        "有哪些功能",
-        "有什么功能",
-        "你有什么功能",
-        "你能做什么",
-        "你会什么",
-        "这台设备能干什么",
-        "这个导览机有哪些功能和用途",
-        "这个设备支持哪些功能",
-        "支持哪些语言和交互方式",
-        "这个设备能拍照吗",
         "摄像头和屏幕有什么功能",
-        "介绍一下这个机器的特点和功能",
-        "What can this guide device do?",
-        "この案内端末にはどんな機能がありますか？",
-        "이 안내 기기에는 어떤 기능이 있나요?",
         "电源接口在哪里，充电接口在机身哪一侧",
         "租借设备怎么交押金，押金怎么退",
         "设备触点如何使用",
@@ -558,7 +549,7 @@ class EmbeddingIntentClassifier:
                 offset += len(self.examples[name])
                 mean = [sum(vector[index] for vector in values) / len(values) for index in range(len(values[0]))]
                 references[name] = _normalize(mean)
-                if name in {"device_manual", "take_photo"}:
+                if name in {"device_manual", "device_services", "take_photo", "weather", "play_music"}:
                     self._example_references[name] = values
             self._references = references
             return references
@@ -614,9 +605,14 @@ class EmbeddingIntentClassifier:
         name = explicit_name
         score = 1.0 if explicit_name else 0.0
         margin = 1.0 if explicit_name else 0.0
-        if not name:
-            references = await self._references_ready()
-            query = (await self._embed([text]))[0]
+        if not name or name in {"weather", "play_music"}:
+            try:
+                references = await self._references_ready()
+                query = (await self._embed([text]))[0]
+            except (httpx.HTTPError, OSError, ValueError):
+                if not explicit_name:
+                    raise
+                references = {}
             ranked = sorted(
                 ((label, max(_cosine(query, example) for example in self._example_references[label])
                   if label in self._example_references else _cosine(query, vector))
@@ -624,10 +620,13 @@ class EmbeddingIntentClassifier:
                 key=lambda item: item[1],
                 reverse=True,
             )
-            name, score = ranked[0]
+            best_name, best_score = ranked[0] if ranked else (explicit_name, 0.0)
             second_score = ranked[1][1] if len(ranked) > 1 else -1
-            margin = score - second_score
-            if score < self.threshold or margin < self.margin_threshold:
+            best_margin = best_score - second_score
+            confident = best_score >= self.threshold and best_margin >= self.margin_threshold
+            if name is None or (best_name == "device_services" and confident):
+                name, score, margin = best_name, best_score, best_margin
+            if not explicit_name and not confident:
                 if search_tool is None:
                     return None
                 name = search_tool
@@ -635,9 +634,9 @@ class EmbeddingIntentClassifier:
                 margin = max(margin, self.margin_threshold)
 
         search_intent = name in ONLINE_SEARCH_INTENTS
-        if name in {"general_chat", "device_manual", "museum_rag"} or (search_intent and search_tool is None):
+        if name in {"general_chat", "device_manual", "device_services", "museum_rag"} or (search_intent and search_tool is None):
             return {
-                "route": "museum_rag" if name == "museum_rag" else "direct_answer",
+                "route": name if name in {"museum_rag", "device_services"} else "direct_answer",
                 "confidence": round(max(0.0, min(1.0, score)), 4),
                 "margin": round(max(0.0, min(1.0, margin)), 4),
             }

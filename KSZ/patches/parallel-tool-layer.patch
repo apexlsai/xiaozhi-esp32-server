@@ -14,7 +14,7 @@
              function_name = intent_data["function_call"]["name"]
              if function_name == "continue_chat":
 -                if intent_data.get("route") == "direct_answer":
-+                if intent_data.get("route") in {"direct_answer", "museum_rag"}:
++                if intent_data.get("route") in {"direct_answer", "museum_rag", "device_services"}:
                      conn.ksz_embedding_use_tools = False
                  return False
              if guide and guide.search_tool_disabled(conn, function_name):
