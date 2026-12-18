@@ -313,6 +313,7 @@ def test_route_hint_is_consumed_once(monkeypatch):
     from ksz_guide.integration import filter_context
     monkeypatch.setattr(integration, "runtime_for", lambda conn: SimpleNamespace(
         context=lambda device_id: {"device_mode": "consumer"},
+        client=SimpleNamespace(),
     ))
     connection = SimpleNamespace(
         device_id="AA:BB:CC:DD:EE:FF", ksz_route="direct_answer",
