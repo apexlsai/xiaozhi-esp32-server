@@ -240,7 +240,7 @@ async def classify_embedding_intent(conn, text):
             result = await classifier.classify(intent_text, available, language, search_tool)
         else:
             result = None
-        if result and result.get("route") in {"direct_answer", "museum_rag", "device_services"}:
+        if result and result.get("route") in {"direct_answer", "museum_rag", "device_services", "exhibit_catalog"}:
             conn.ksz_route = result["route"]
             conn.ksz_route_version = 1
             conn.ksz_route_confidence = result.get("confidence", 0.0)
