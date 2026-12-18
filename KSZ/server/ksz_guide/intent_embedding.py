@@ -46,7 +46,90 @@ DEFAULT_EXAMPLES = {
         "搜索一下深圳市康硕展人工智能科技有限公司",
         "搜索一下黄仁勋离开英伟达的新闻",
     ],
+    "device_manual": [
+        "电源接口在哪里，充电接口在机身哪一侧",
+        "租借设备怎么交押金，押金怎么退",
+        "设备触点如何使用",
+        "在哪里取机器和还设备",
+        "使用说明",
+        "说明书",
+        "设备",
+        "导览机",
+        "租借",
+        "归还",
+        "设备租借",
+        "租借导览机",
+        "归还设备",
+        "按钮",
+        "按键",
+        "屏幕",
+        "充电",
+        "触点",
+        "充电触点",
+        "机身接口",
+        "这台设备怎么租借和使用",
+        "我怎么归还这台租来的设备",
+        "在哪租导览机，还设备需要怎么办",
+        "租借设备要交押金吗，如何办理归还",
+        "这台机器怎么开机或关机",
+        "设备怎么充电，充电口在哪",
+        "导览机没电了怎么办",
+        "这台设备屏幕能触摸吗",
+        "机身上这些按钮都是做什么用的",
+        "前面的按键有什么作用",
+        "屏幕下方的圆形按钮怎么操作",
+        "这个设备上面的六个触点是什么",
+        "机身背面的金属触点和接点有什么作用",
+        "上面这几个金属接点是干什么的",
+        "这些触点是用来充电还是连接底座的",
+        "看看使用说明，上面的金属触点有什么功能",
+        "设备底部的接口怎么用",
+        "怎么调设备音量或屏幕亮度",
+        "怎么选择菜单、语言和讲解角色",
+        "设备坏了、卡顿、无法开机怎么办",
+        "屏幕显示异常，设备充不了电怎么办",
+        "拍照键在哪里，怎么自己按键拍照",
+        "这台设备的相机功能怎么使用",
+        "如何操作导览机的拍照功能",
+        "我应该按哪个键和你说话",
+        "音量键",
+        "音量键在哪里，哪个按键是调音量的",
+        "在哪里归还导览机，机器用完了怎么还",
+        "租借机器要怎么还机",
+        "在哪里还机器",
+        "怎么拍照",
+        "我怎么拍照",
+        "拍照按钮有什么用",
+        "怎么使用照相功能",
+        "拍照模式如何操作",
+        "取机还机",
+        "借用设备",
+        "设备押金",
+        "屏幕下方的按键",
+    ],
     "take_photo": [
+        "请拍摄眼前的文物",
+        "用摄像头帮我拍下这个屏幕",
+        "帮我把这块屏幕拍下来",
+        "你帮我拍下这块屏幕",
+        "把镜头前的东西拍下来",
+        "拍照",
+        "照相",
+        "拍摄",
+        "拍一下",
+        "帮我拍个照",
+        "现在拍一张照片",
+        "拍张图看看眼前的东西",
+        "用摄像头识别这个展品",
+        "拍照看看这是什么",
+        "给我拍照并讲解",
+        "再拍一次",
+        "拍个照",
+        "请拍照",
+        "帮我拍拍",
+        "请拍一个照片",
+        "给我拍一张照片",
+        "拍下这个东西",
         "拍张照片看看这是什么",
         "请拍照识别眼前的展品",
         "拍一下当前看到的东西",
@@ -376,6 +459,7 @@ class EmbeddingIntentClassifier:
         self.timeout = _number(config.get("timeout"), 8.0)
         self.examples = self._load_examples(config.get("examples"))
         self._references = None
+        self._example_references = {}
         self._device_references = None
         self._lock = asyncio.Lock()
 
@@ -448,6 +532,8 @@ class EmbeddingIntentClassifier:
                 offset += len(self.examples[name])
                 mean = [sum(vector[index] for vector in values) / len(values) for index in range(len(values[0]))]
                 references[name] = _normalize(mean)
+                if name in {"device_manual", "take_photo"}:
+                    self._example_references[name] = values
             self._references = references
             return references
 
@@ -506,7 +592,9 @@ class EmbeddingIntentClassifier:
             references = await self._references_ready()
             query = (await self._embed([text]))[0]
             ranked = sorted(
-                ((label, _cosine(query, vector)) for label, vector in references.items()),
+                ((label, max(_cosine(query, example) for example in self._example_references[label])
+                  if label in self._example_references else _cosine(query, vector))
+                 for label, vector in references.items()),
                 key=lambda item: item[1],
                 reverse=True,
             )
@@ -521,7 +609,7 @@ class EmbeddingIntentClassifier:
                 margin = max(margin, self.margin_threshold)
 
         search_intent = name in ONLINE_SEARCH_INTENTS
-        if name == "general_chat" or (search_intent and search_tool is None):
+        if name in {"general_chat", "device_manual"} or (search_intent and search_tool is None):
             return {
                 "route": "direct_answer",
                 "confidence": round(max(0.0, min(1.0, score)), 4),

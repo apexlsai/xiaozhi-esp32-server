@@ -432,3 +432,32 @@ async def test_edition_clarification_speaks_without_reporting_a_search(chat_conn
     speak.assert_called_once_with(chat_conn, clarification)
     report_tool.assert_not_called()
     assert chat_conn.dialogue.dialogue[-1].content == question
+
+@pytest.mark.asyncio
+async def test_device_manual_and_photo_use_individual_embedding_examples(monkeypatch):
+    classifier = EmbeddingIntentClassifier({"base_url": "https://embedding.test"})
+    classifier.examples = {
+        "device_manual": ["触点", "租借"],
+        "take_photo": ["拍照", "拍摄展品"],
+        "web_search": ["新闻"],
+    }
+    vectors = {
+        "触点": [1.0, 0.0, 0.0],
+        "租借": [0.0, 1.0, 0.0],
+        "拍照": [0.0, 0.0, 1.0],
+        "拍摄展品": [0.0, 0.6, 0.8],
+        "新闻": [0.0, -1.0, 0.0],
+        "金属接点有什么用": [1.0, 0.0, 0.0],
+        "我想留个影": [0.0, 0.0, 1.0],
+    }
+
+    async def embed(texts):
+        return [vectors[text] for text in texts]
+
+    monkeypatch.setattr(classifier, "_embed", embed)
+    tools = {"web_search", "self_camera_take_photo"}
+    manual = await classifier.classify("金属接点有什么用", tools)
+    assert manual["route"] == "direct_answer"
+    assert "function_call" not in manual
+    photo = await classifier.classify("我想留个影", tools)
+    assert photo["function_call"]["name"] == "self_camera_take_photo"
