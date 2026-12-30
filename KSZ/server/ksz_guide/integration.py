@@ -282,6 +282,49 @@ async def classify_embedding_intent(conn, text):
 
 async def execute_embedding_tool(conn, call, question=None):
     handler = conn.func_handler
+    if call["name"] == NUMBER_GUIDE_TOOL:
+        arguments = call.get("arguments", {})
+        if isinstance(arguments, str):
+            arguments = json.loads(arguments) if arguments else {}
+        number = arguments.get("number") if isinstance(arguments, dict) else None
+        runtime = runtime_for(conn)
+        venue = runtime.context(conn.device_id).get("venue_context") if runtime else None
+        museum_code = venue.get("code") if isinstance(venue, dict) else None
+        if not isinstance(number, str) or not museum_code:
+            return ActionResponse(Action.ERROR, response="当前没有可用的场馆编号上下文")
+        mode = venue.get("guide_mode", "rag") if isinstance(venue, dict) else "rag"
+        fallback = bool(venue.get("fixed_rag_fallback")) if isinstance(venue, dict) else False
+        from .fixed import FixedClient, play_number_fixed
+        client = FixedClient.from_env()
+        if mode == "fixed":
+            try:
+                played = await play_number_fixed(conn, museum_code, number, query=question)
+                if played:
+                    return ActionResponse(Action.RESPONSE, response="")
+            except Exception as error:
+                conn.logger.bind(tag=__name__).warning(
+                    f"编号静态讲解失败 number={number} reason={type(error).__name__}"
+                )
+                if not fallback:
+                    return ActionResponse(Action.ERROR, response="该编号的静态讲解暂时不可用")
+        try:
+            exhibit = await client.request("/api/v1/exhibits/by-number",
+                                          params={"museum_id": museum_code, "number": number})
+        except Exception:
+            return ActionResponse(Action.ERROR, response="暂时无法解析该藏品编号")
+        exhibit_id = exhibit.get("id") if isinstance(exhibit, dict) else None
+        if not isinstance(exhibit_id, str) or not exhibit_id:
+            return ActionResponse(Action.ERROR, response="未找到该藏品编号")
+        conn.ksz_route = "number_rag"
+        conn.ksz_route_version = 1
+        conn.ksz_route_confidence = 1.0
+        conn.ksz_route_margin = 1.0
+        conn.ksz_number = number
+        conn.ksz_number_exhibit_id = exhibit_id
+        return ActionResponse(Action.REQLLM, result=json.dumps({
+            "status": "number_rag", "number": number, "exhibit_id": exhibit_id,
+            "exhibit_name": exhibit.get("name", ""),
+        }, ensure_ascii=False))
     if call["name"] not in ONLINE_SEARCH_TOOLS:
         return await handler.handle_llm_function_call(conn, call)
     if search_tool_disabled(conn, call["name"]) or not handler.has_tool(call["name"]):

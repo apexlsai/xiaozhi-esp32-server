@@ -88,8 +88,30 @@ class FixedClient:
                 raise GuideError("fixed_segments_invalid")
         return data
 
+    async def guide_number(self, museum_code, number, role, language):
+        data = await self.request("/api/v1/guides/by-number", params={
+            "museum_id": museum_code, "number": number, "role": role, "language": language,
+        })
+        if (not isinstance(data, dict) or data.get("museum_id") != museum_code
+                or data.get("number") != number or data.get("role") != role
+                or data.get("language") != language):
+            raise GuideError("fixed_number_guide_identity_mismatch")
+        segments = data.get("segments")
+        if not isinstance(segments, list) or not 1 <= len(segments) <= 500:
+            raise GuideError("fixed_segments_invalid")
+        for segment in segments:
+            if (not isinstance(segment, dict) or not isinstance(segment.get("text"), str)
+                    or not segment["text"].strip() or len(segment["text"]) > 5000
+                    or not isinstance(segment.get("audio_id"), str)
+                    or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", segment.get("audio_id", ""))):
+                raise GuideError("fixed_segments_invalid")
+        return data
+
     async def audio(self, beacon, segment):
         return await self.request("/api/v1/guides/audio/" + segment["audio_id"], params={"museum_id": beacon.museum_code}, audio=True)
+
+    async def audio_number(self, museum_code, segment):
+        return await self.request("/api/v1/guides/audio/" + segment["audio_id"], params={"museum_id": museum_code}, audio=True)
 
 
 @dataclass
@@ -266,6 +288,40 @@ async def play_fixed(runtime, conn, beacon, *, resume=False, query=None):
         finally:
             if tour.task is asyncio.current_task():
                 tour.task = None
+
+
+async def play_number_fixed(conn, museum_code, number, *, query=None):
+    from core.handle.sendAudioHandle import sendAudioMessage, send_tts_message
+    from core.providers.tts.dto.dto import SentenceType
+    from core.handle.reportHandle import enqueue_tts_report
+    from core.utils.output_counter import add_device_output
+
+    role, language = profile(conn)
+    client = FixedClient.from_env()
+    guide = await client.guide_number(museum_code, number, role, language)
+    sentence_id = uuid4().hex
+    conn.sentence_id = sentence_id
+    conn.client_abort = False
+    conn.client_is_speaking = True
+    begin_response(conn, sentence_id, query or f"编号{number}讲解")
+    try:
+        for segment in guide["segments"]:
+            if conn.client_abort:
+                return False
+            content, kind = await client.audio_number(museum_code, segment)
+            frames = await asyncio.to_thread(encode_audio, content, kind, conn)
+            await send_tts_message(conn, "start")
+            record_response_text(conn, segment["text"], sentence_id)
+            await sendAudioMessage(conn, SentenceType.FIRST, frames, segment["text"], sentence_id=sentence_id)
+            await send_tts_message(conn, "stop")
+            conn.dialogue.put(Message(role="assistant", content=segment["text"]))
+            add_device_output(conn.device_id, len(segment["text"]))
+            enqueue_tts_report(conn, segment["text"], frames)
+        return True
+    finally:
+        conn.client_is_speaking = False
+        if conn.sentence_id == sentence_id:
+            await send_tts_message(conn, "stop")
 
 
 def resume_fixed_chat(conn, query):
