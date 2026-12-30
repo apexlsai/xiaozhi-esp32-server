@@ -48,7 +48,7 @@ from .vision import vision_message, vision_read_timeout
 from .intent_embedding import (
     ONLINE_SEARCH_INTENTS, ONLINE_SEARCH_TOOLS, TOOL_NAMES, EmbeddingIntentClassifier, device_button_question,
     explicit_tool_name, external_museum_query, is_greeting, llm_tool_definitions, normalize_intent_text,
-    photo_without_capture, select_search_tool,
+    photo_without_capture, select_search_tool, extract_number_guide, NUMBER_GUIDE_TOOL,
 )
 from .visual_context import (
     begin_visual_request, close_visual_context, finish_visual_request,
@@ -162,6 +162,20 @@ async def classify_embedding_intent(conn, text):
             "margin": 1.0,
             "function_call": {"name": "continue_chat", "arguments": "{}"},
         }, ensure_ascii=False)
+    runtime = runtime_for(conn)
+    venue = runtime.context(conn.device_id).get("venue_context") if runtime else None
+    number = extract_number_guide(text)
+    if number and isinstance(venue, dict) and venue.get("code") and venue.get("guide_mode", "rag") != "off":
+        conn.ksz_route = "number_guide"
+        conn.ksz_route_version = 1
+        conn.ksz_route_confidence = 1.0
+        conn.ksz_route_margin = 1.0
+        return json.dumps({
+            "route": "number_guide",
+            "confidence": 1.0,
+            "margin": 1.0,
+            "function_call": {"name": NUMBER_GUIDE_TOOL, "arguments": {"number": number}},
+        }, ensure_ascii=False)
     classifier = _embedding_classifier(conn)
     if explicit is None and device_volume_hint(intent_text):
         try:
@@ -185,7 +199,6 @@ async def classify_embedding_intent(conn, text):
         }, ensure_ascii=False)
     if explicit is None and device_control_hint(text):
         return None
-    runtime = runtime_for(conn)
     venue = runtime.context(conn.device_id).get("venue_context") if runtime else None
     external = runtime and explicit is None and external_museum_query(intent_text, venue)
     explicit_search = explicit in ONLINE_SEARCH_INTENTS

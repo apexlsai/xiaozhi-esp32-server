@@ -269,6 +269,23 @@ TOOL_NAMES = {
     "play_music": "play_music",
     "random_joke": "random_joke",
 }
+NUMBER_GUIDE_TOOL = "get_guide_by_number"
+
+
+_NUMBER_GUIDE_BARE = re.compile(r"^[0-9]{4}$")
+_NUMBER_GUIDE_EXPLICIT = re.compile(
+    r"(?:编号|讲解|介绍|了解|播放|听听|听一下)\s*(?:藏品|文物)?\s*"
+    r"([0-9]{4}|[A-Za-z][A-Za-z0-9_/-]{1,99}|[0-9]{1,4}号)$",
+    re.IGNORECASE,
+)
+
+
+def extract_number_guide(text):
+    normalized = unicodedata.normalize("NFKC", text or "").strip(" ，,。.!！？?；;：:")
+    if _NUMBER_GUIDE_BARE.fullmatch(normalized):
+        return normalized
+    match = _NUMBER_GUIDE_EXPLICIT.search(normalized)
+    return match.group(1) if match else None
 
 
 def select_search_tool(available_tools):
