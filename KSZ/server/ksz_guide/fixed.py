@@ -49,7 +49,7 @@ class FixedClient:
         return cls(os.environ.get("KSZ_RAG_API_URL", ""), os.environ.get("KSZ_RAG_API_KEY", ""))
 
     async def request(self, path, *, params=None, audio=False):
-        if not path.startswith("/api/v1/guides") or path.startswith("//"):
+        if (not path.startswith("/api/v1/guides") and path != "/api/v1/exhibits/by-number") or path.startswith("//"):
             raise GuideError("fixed_audio_url_invalid")
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as session:
