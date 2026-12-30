@@ -624,7 +624,8 @@ def filter_context(conn, values):
             ) if has_tool(name)]
     if runtime is None and getattr(conn, "ksz_route", None) != "device_services":
         return result
-    for key in ("ksz_route", "ksz_route_version", "ksz_route_confidence", "ksz_route_margin"):
+    for key in ("ksz_route", "ksz_route_version", "ksz_route_confidence", "ksz_route_margin",
+                "ksz_number", "ksz_number_exhibit_id"):
         value = getattr(conn, key, None)
         if value is not None:
             result[key] = value
